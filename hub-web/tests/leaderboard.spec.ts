@@ -2,12 +2,35 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, nextTick } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { api, HubApiClient } from '@/api/client';
-import type { LeaderboardResponse } from '@/types/api';
+import AppHeader from '@/components/AppHeader.vue';
+import type { HubMetaResponse, LeaderboardResponse } from '@/types/api';
 import LeaderboardView from '@/views/LeaderboardView.vue';
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('史王排行榜', () => {
+  it.each([undefined, true])('gates both navigation menus on server capability %s', async (leaderboard) => {
+    vi.spyOn(api, 'getMeta').mockResolvedValue({
+      capabilities: { leaderboard },
+    } as HubMetaResponse);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: ['/', '/leaderboard', '/admin', '/submit'].map(path => ({ path, component: AppHeader })),
+    });
+    await router.push('/');
+    const root = document.createElement('div');
+    const app = createApp(AppHeader).use(router);
+    app.mount(root);
+    try {
+      await nextTick();
+      await nextTick();
+      expect(root.querySelectorAll('a[href="/leaderboard"]')).toHaveLength(leaderboard ? 2 : 0);
+      expect(root.querySelectorAll('a[href="/submit"]')).toHaveLength(2);
+    } finally {
+      app.unmount();
+    }
+  });
+
   it('requests the correct public endpoint, including a level of zero', async () => {
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _options?: RequestInit) =>
       new Response(JSON.stringify({ entries: [] })),

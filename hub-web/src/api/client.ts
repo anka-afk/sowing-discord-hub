@@ -206,8 +206,13 @@ export class HubApiClient {
 
   // --- Public Endpoints ---
 
-  async getMeta(): Promise<HubMetaResponse> {
-    return this.request<HubMetaResponse>('/api/v1/meta');
+  private pendingMeta?: Promise<HubMetaResponse>;
+
+  getMeta(): Promise<HubMetaResponse> {
+    // The navigation and current route mount together. Share only the in-flight request.
+    this.pendingMeta ??= this.request<HubMetaResponse>('/api/v1/meta')
+      .finally(() => { this.pendingMeta = undefined; });
+    return this.pendingMeta;
   }
 
   async getFeed(params: {

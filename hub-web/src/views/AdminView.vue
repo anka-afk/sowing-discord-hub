@@ -82,6 +82,7 @@ const busyStage = ref('');
 
 // Tagging state (dynamic server catalog + local MRU + last-approved reuse)
 const serverTags = ref<string[]>([]);
+const hasAuditLogs = ref(false);
 const recentTags = ref<string[]>(loadRecentTags());
 const lastApprovedTags = ref<string[]>(loadLastApprovedTags());
 const showAllTags = ref(false);
@@ -302,6 +303,7 @@ function preloadUpcomingMedia() {
 async function fetchMetaTags() {
   try {
     const meta = await api.getMeta();
+    hasAuditLogs.value = meta.capabilities?.audit_logs === true;
     if (Array.isArray(meta.tags) && meta.tags.length > 0) {
       serverTags.value = meta.tags;
     }
@@ -849,6 +851,7 @@ onBeforeUnmount(() => {
             复核 ({{ stats?.pending_recheck_count ?? 0 }})
           </button>
           <button
+            v-if="hasAuditLogs"
             type="button"
             class="btn btn-sm"
             :disabled="actionBusy"

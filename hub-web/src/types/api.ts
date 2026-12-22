@@ -161,6 +161,8 @@ export interface HubMetaResponse {
   hub_name: string;
   schema_version: string;
   capabilities: {
+    leaderboard?: boolean;
+    audit_logs?: boolean;
     video_file: boolean;
     feedback: boolean;
     turnstile?: boolean;

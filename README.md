@@ -48,6 +48,8 @@ Pop-Location
 
 ## 榜单与审核权限
 
+前端根据 `/api/v1/meta` 中的 `capabilities.leaderboard` 和 `capabilities.audit_logs` 显示新入口。旧后端仍可使用广场、投稿和审核。升级后等待元数据缓存过期（最长 5 分钟）并刷新页面。
+
 - `/leaderboard` 展示日榜，`/leaderboard?period=week` 展示周榜。北京时间每日或周一零点开始，按服务端收票时间统计当前审核轮次的有效赞踩，至少一赞才上榜。剔除封禁实例、未公开和超出所选分级的内容。按 Wilson 分、赞数、发布序号依次降序。页面默认展示前 20 名。
 - `GET /api/v1/leaderboard` 支持 `period=day|week`、`max_nsfw=0|1|2` 和 `limit=1..50`。返回的 `entries` 包含本期票数、得分和条目详情，详情中的累计票数可能与本期不同。
 - `/admin` 的「审计」可按操作、条目 ID 和权限范围内的操作员筛选。接口 `GET /api/v1/admin/audit-logs` 支持 `action`、`username`、`target_id`、`limit` 和 `offset`。多人同时审单时，前端随审单请求发送 `expected_review_epoch`，服务端在同一事务校验状态和轮次，过期操作返回 409。

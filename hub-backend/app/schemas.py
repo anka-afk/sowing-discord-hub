@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 
 # --- Meta ---
 class MetaCapabilities(BaseModel):
+    leaderboard: bool = True
+    audit_logs: bool = True
     video_file: bool = False
     feedback: bool = True
 

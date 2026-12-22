@@ -14,12 +14,19 @@ async function flush() {
   await nextTick();
 }
 
-async function mount(role: 'moderator' | 'auditor') {
+async function mount(role: 'moderator' | 'auditor', auditLogs = true) {
   useAuth().setSession({
     access_token: 'test-only', token_type: 'bearer',
     admin: { id: 'test', username: 'test', role },
   });
-  vi.spyOn(api, 'getMeta').mockRejectedValue(new Error('offline'));
+  vi.spyOn(api, 'getMeta').mockResolvedValue({
+    capabilities: { video_file: false, feedback: true, audit_logs: auditLogs }, tags: [],
+    hub_id: 'test', hub_name: 'Test Hub', schema_version: '1.0',
+    limits: {
+      max_image_bytes: 10485760, max_gif_bytes: 5242880, max_images_per_submission: 20,
+      max_chat_nodes: 50, max_chat_depth: 3,
+    },
+  });
   vi.spyOn(api, 'getAdminStats').mockResolvedValue({});
   vi.spyOn(api, 'getAdminQueue').mockResolvedValue({
     items: [{
@@ -48,6 +55,13 @@ afterEach(() => {
 });
 
 describe('audit workspace', () => {
+  it('keeps moderation available without showing audit on a legacy server', async () => {
+    await mount('moderator', false);
+    expect(Array.from(root.querySelectorAll('input')).some(el => el.value === '待审核稿件')).toBe(true);
+    expect(root.textContent).not.toContain('审计');
+    expect(api.getAuditLogs).not.toHaveBeenCalled();
+  });
+
   it('shows only audit records to auditors and paginates filtered results', async () => {
     await mount('auditor');
     expect(api.getAdminQueue).not.toHaveBeenCalled();

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { Crown, FileText, RefreshCw, ThumbsDown, ThumbsUp, Trophy } from 'lucide-vue-next';
-import { api } from '@/api/client';
+import { api, ApiError } from '@/api/client';
 import type { LeaderboardResponse, MemeItem, NsfwLevel } from '@/types/api';
 import { nsfwMeta } from '@/utils/format';
 
@@ -23,7 +23,9 @@ watch([period, level, refresh], async ([p, max], _, onCleanup) => {
     const result = await api.getLeaderboard(p, max);
     if (current) board.value = result;
   } catch (err) {
-    if (current) error.value = err instanceof Error ? err.message : '请稍后重试';
+    if (current) error.value = err instanceof ApiError && err.status === 404
+      ? '本站尚未启用排行榜'
+      : err instanceof Error ? err.message : '请稍后重试';
   }
 }, { immediate: true });
 

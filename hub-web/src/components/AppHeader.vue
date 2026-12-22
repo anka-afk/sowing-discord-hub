@@ -1,10 +1,20 @@
 <script setup lang="ts">
+import { onMounted, ref } from 'vue';
+import { api } from '@/api/client';
 import { useRoute } from 'vue-router';
 import { Compass, Flame, Moon, PlusCircle, ShieldCheck, Sun, Trophy } from 'lucide-vue-next';
 import { useTheme } from '@/composables/useTheme';
 import { useAuth } from '@/composables/useAuth';
 
 const route = useRoute();
+const hasLeaderboard = ref(false);
+onMounted(async () => {
+  try {
+    hasLeaderboard.value = (await api.getMeta()).capabilities?.leaderboard === true;
+  } catch {
+    // Keep navigation usable during an API upgrade or outage.
+  }
+});
 const { theme, toggleTheme } = useTheme();
 const { isAuthenticated, user } = useAuth();
 </script>
@@ -27,7 +37,7 @@ const { isAuthenticated, user } = useAuth();
           <Compass :size="15" />
           史库广场
         </RouterLink>
-        <RouterLink to="/leaderboard" class="nav-link" :class="{ active: route.path === '/leaderboard' }">
+        <RouterLink v-if="hasLeaderboard" to="/leaderboard" class="nav-link" :class="{ active: route.path === '/leaderboard' }">
           <Trophy :size="15" />
           史王榜
         </RouterLink>
@@ -63,7 +73,7 @@ const { isAuthenticated, user } = useAuth();
       <Compass :size="20" />
       <span>史库广场</span>
     </RouterLink>
-    <RouterLink to="/leaderboard" class="tabbar-item" :class="{ active: route.path === '/leaderboard' }">
+    <RouterLink v-if="hasLeaderboard" to="/leaderboard" class="tabbar-item" :class="{ active: route.path === '/leaderboard' }">
       <Trophy :size="20" />
       <span>史王榜</span>
     </RouterLink>
@@ -232,7 +242,8 @@ const { isAuthenticated, user } = useAuth();
     bottom: 0;
     z-index: 60;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     background: var(--bg-glass);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);

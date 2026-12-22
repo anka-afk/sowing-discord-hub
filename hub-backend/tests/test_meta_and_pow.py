@@ -17,6 +17,8 @@ def test_healthz_and_meta(client):
     assert data["schema_version"] == "1.0"
     assert data["capabilities"]["video_file"] is False
     assert data["capabilities"]["feedback"] is True
+    assert data["capabilities"]["leaderboard"] is True
+    assert data["capabilities"]["audit_logs"] is True
     assert data["limits"] == {
         "max_video_bytes": 8388608,
         "max_video_seconds": 15,
