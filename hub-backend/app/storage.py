@@ -26,6 +26,10 @@ class StorageBackend(ABC):
     def get_bytes(self, key: str) -> bytes | None:
         ...
 
+    def get_range(self, key: str, start: int, end: int) -> bytes | None:
+        data = self.get_bytes(key)
+        return None if data is None else data[start:end + 1]
+
     @abstractmethod
     def copy_to_public(
         self,
@@ -92,6 +96,14 @@ class LocalStorageBackend(StorageBackend):
         if not path.is_file():
             return None
         return path.read_bytes()
+
+    def get_range(self, key: str, start: int, end: int) -> bytes | None:
+        try:
+            with self._safe_path(key).open("rb") as stream:
+                stream.seek(start)
+                return stream.read(end - start + 1)
+        except FileNotFoundError:
+            return None
 
     def copy_to_public(
         self,
@@ -189,12 +201,22 @@ class R2StorageBackend(StorageBackend):
         )
 
     def get_bytes(self, key: str) -> bytes | None:
+        return self._read_object(key)
+
+    def get_range(self, key: str, start: int, end: int) -> bytes | None:
+        return self._read_object(key, Range=f"bytes={start}-{end}")
+
+    def _read_object(self, key: str, **options: str) -> bytes | None:
         try:
             resp = self.client.get_object(
                 Bucket=self._bucket_for_key(key),
                 Key=self._object_key(key),
+                **options,
             )
-            return resp["Body"].read()
+            try:
+                return resp["Body"].read()
+            finally:
+                resp["Body"].close()
         except Exception:
             return None
 

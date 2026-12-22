@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 
 from app.config import Settings
+from app.routers.playback import video_response
 from app.db import Database, utc_now_iso
 from app.ratelimit import enforce_rate_limit, get_client_ip
 from app.deps import (
+    ADMIN_ROLES,
     AuthenticatedAdmin,
+    require_audit_access,
     get_db,
     get_settings,
     get_storage,
@@ -100,7 +103,9 @@ def admin_login(
             (body.username.strip(),),
         ).fetchone()
 
-    active_hash = row["password_hash"] if (row is not None and int(row["is_active"]) == 1) else None
+    active_hash = None
+    if row is not None and int(row["is_active"]) == 1 and row["role"] in ADMIN_ROLES:
+        active_hash = row["password_hash"]
     if not verify_password_constant_time(active_hash, body.password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -205,13 +210,14 @@ async def upload_admin_media(
 @router.get("/media/{media_id}")
 def get_admin_media(
     media_id: str,
+    request: Request,
     _: None = Depends(require_admin_media_access),
     db: Database = Depends(get_db),
     storage: StorageBackend = Depends(get_storage),
 ) -> Response:
     with db.read() as conn:
         row = conn.execute(
-            "SELECT r2_key, mime_type, is_deleted FROM media_assets WHERE id = ?",
+            "SELECT r2_key, mime_type, size_bytes, is_deleted FROM media_assets WHERE id = ?",
             (media_id,),
         ).fetchone()
     if row is None or int(row["is_deleted"]) == 1:
@@ -219,6 +225,8 @@ def get_admin_media(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Media not found",
         )
+    if row["mime_type"] == "video/mp4":
+        return video_response(storage, row["r2_key"], row["size_bytes"], request.headers.get("range"))
     data = storage.get_bytes(row["r2_key"])
     if data is None:
         raise HTTPException(
@@ -286,6 +294,7 @@ def get_admin_queue(
         enriched: list[dict[str, Any]] = []
         for row in rows:
             item_dict = serialize_meme_item(row, settings, for_admin=True)
+            item_dict["review_epoch"] = row["review_epoch"]
             texts = extract_plain_texts(
                 row["title"],
                 item_dict["blocks"],
@@ -371,6 +380,8 @@ def _promote_media_to_public(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Media asset {media_id} belongs to another item",
         )
+    if row["mime_type"] not in ("image/webp", "image/gif"):
+        raise HTTPException(status_code=422, detail="Expected image asset")
     ext = "gif" if row["mime_type"] == "image/gif" else "webp"
     public_key = f"public/m/{media_id}.{ext}"
     if row["visibility"] != "public" or row["r2_key"] != public_key:
@@ -412,7 +423,7 @@ def _collect_all_block_media_ids(blocks: list[dict[str, Any]]) -> set[str]:
         if not isinstance(blk, dict):
             continue
         btype = blk.get("type")
-        if btype in ("image", "gif") and isinstance(blk.get("media_id"), str):
+        if btype in ("image", "gif", "video_file") and isinstance(blk.get("media_id"), str):
             found.add(blk["media_id"])
         elif btype == "video_link" and isinstance(blk.get("cover_media_id"), str):
             found.add(blk["cover_media_id"])
@@ -422,6 +433,21 @@ def _collect_all_block_media_ids(blocks: list[dict[str, Any]]) -> set[str]:
                     found.add(ri["media_id"])
             found.update(_collect_chat_media_ids(blk.get("messages") or []))
     return found
+
+
+def _reviewable_item(
+    conn: sqlite3.Connection, item_id: str, expected_epoch: int | None,
+) -> sqlite3.Row:
+    # Check under the write lock. A stale browser may still hold the pre-approval
+    # card after the item has already been published and sent back for recheck.
+    row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Item not found")
+    if row["status"] not in ("pending", "pending_recheck") or (
+        expected_epoch is not None and expected_epoch != row["review_epoch"]
+    ):
+        raise HTTPException(status_code=409, detail="Item already reviewed or changed")
+    return row
 
 
 @router.post("/items/{item_id}/review", response_model=AdminReviewResponse)
@@ -439,101 +465,71 @@ async def review_item(
     superseded_keys_to_delete: list[str] = []
     superseded_urls_to_purge: list[str] = []
 
-    try:
+    if body.action == "reject":
         with db.write() as conn:
-            row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-            if row is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Item not found",
-                )
-            if row["status"] not in ("pending", "pending_recheck"):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Item in status '{row['status']}' cannot be reviewed via /review",
-                )
-
+            row = _reviewable_item(conn, item_id, body.expected_review_epoch)
             submitter_hash = row["submitter_hash"]
-
-            if body.action == "reject":
-                reason = (body.reject_reason or "rejected").strip()[:200]
+            reason = (body.reject_reason or "rejected").strip()[:200]
+            conn.execute(
+                """
+                UPDATE items
+                SET status = 'rejected', reviewer_id = ?, reject_reason = ?, reviewed_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (admin.id, reason, now, now, item_id),
+            )
+            # If rejecting a pending_recheck item, immediately remove & purge any previously public media
+            if row["status"] == "pending_recheck":
+                pub_rows = conn.execute(
+                    """
+                    SELECT id, r2_key, url FROM media_assets
+                    WHERE item_id = ? AND visibility = 'public' AND is_deleted = 0
+                    """,
+                    (item_id,),
+                ).fetchall()
+                for pr in pub_rows:
+                    superseded_keys_to_delete.append(pr["r2_key"])
+                    if pr["url"]:
+                        superseded_urls_to_purge.append(pr["url"])
+                if pub_rows:
+                    conn.execute(
+                        "UPDATE media_assets SET is_deleted = 1 WHERE item_id = ? AND visibility = 'public'",
+                        (item_id,),
+                    )
+            if submitter_hash:
                 conn.execute(
                     """
-                    UPDATE items
-                    SET status = 'rejected', reviewer_id = ?, reject_reason = ?, reviewed_at = ?, updated_at = ?
-                    WHERE id = ?
+                    INSERT INTO submitter_reputation (submitter_hash, trust_level, approved_cnt, rejected_cnt)
+                    VALUES (?, 0, 0, 1)
+                    ON CONFLICT(submitter_hash) DO UPDATE SET rejected_cnt = rejected_cnt + 1
                     """,
-                    (admin.id, reason, now, now, item_id),
+                    (submitter_hash,),
                 )
-                # If rejecting a pending_recheck item, immediately remove & purge any previously public media
-                if row["status"] == "pending_recheck":
-                    pub_rows = conn.execute(
-                        """
-                        SELECT id, r2_key, url FROM media_assets
-                        WHERE item_id = ? AND visibility = 'public' AND is_deleted = 0
-                        """,
-                        (item_id,),
-                    ).fetchall()
-                    for pr in pub_rows:
-                        superseded_keys_to_delete.append(pr["r2_key"])
-                        if pr["url"]:
-                            superseded_urls_to_purge.append(pr["url"])
-                    if pub_rows:
-                        conn.execute(
-                            "UPDATE media_assets SET is_deleted = 1 WHERE item_id = ? AND visibility = 'public'",
-                            (item_id,),
-                        )
-                if submitter_hash:
-                    conn.execute(
-                        """
-                        INSERT INTO submitter_reputation (submitter_hash, trust_level, approved_cnt, rejected_cnt)
-                        VALUES (?, 0, 0, 1)
-                        ON CONFLICT(submitter_hash) DO UPDATE SET rejected_cnt = rejected_cnt + 1
-                        """,
-                        (submitter_hash,),
-                    )
-                _write_audit_log(
-                    conn,
-                    admin.id,
-                    "review_reject",
-                    "item",
-                    item_id,
-                    {"reason": reason},
-                )
-                rejected_resp = AdminReviewResponse(
-                    item_id=item_id,
-                    status="rejected",
-                    seq=None,
-                    summary=row["summary"],
-                    published_at=None,
-                )
-            else:
-                rejected_resp = None
-    except Exception:
-        raise
-
-    if rejected_resp is not None:
+            _write_audit_log(
+                conn,
+                admin.id,
+                "review_reject",
+                "item",
+                item_id,
+                {"reason": reason},
+            )
+            rejected_resp = AdminReviewResponse(
+                item_id=item_id,
+                status="rejected",
+                seq=None,
+                summary=row["summary"],
+                published_at=None,
+            )
         for key in superseded_keys_to_delete:
             storage.delete(key)
         if superseded_urls_to_purge:
             await storage.purge_urls(superseded_urls_to_purge)
         return rejected_resp
 
-    # Approve flow (re-open atomic write transaction)
+    # Approve in a single write transaction.
     try:
         with db.write() as conn:
-            row = conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-            if row is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Item not found",
-                )
-            if row["status"] not in ("pending", "pending_recheck"):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Item in status '{row['status']}' cannot be reviewed via /review",
-                )
-
+            row = _reviewable_item(conn, item_id, body.expected_review_epoch)
             submitter_hash = row["submitter_hash"]
             is_first_approval = row["published_at"] is None
             payload = json.loads(row["payload_json"])
@@ -601,7 +597,7 @@ async def review_item(
                     chat_render_plan[idx] = render_mids
                 staged_blocks.append(b)
 
-            # Copy all referenced media to public namespace
+            # Publish images. Video blobs stay private behind the approval-checked playback route.
             updated_blocks: list[dict[str, Any]] = []
             for idx, b in enumerate(staged_blocks):
                 btype = b.get("type")
@@ -618,6 +614,14 @@ async def review_item(
                             newly_copied_public_keys=newly_copied_public_keys,
                         )
                         b.update(promoted)
+
+                elif btype == "video_file":
+                    asset = conn.execute(
+                        "SELECT id FROM media_assets WHERE id=? AND item_id=? AND is_deleted=0 "
+                        "AND mime_type='video/mp4' AND visibility='private'", (b["media_id"], item_id),
+                    ).fetchone()
+                    if not settings.capability_video_file or not asset:
+                        raise HTTPException(status_code=422, detail="Video disabled or unavailable")
 
                 elif btype == "video_link":
                     cmid = b.get("cover_media_id")
@@ -804,6 +808,8 @@ async def takedown_item(
                 detail="Item not found",
             )
 
+        if row["status"] == "takedown":
+            raise HTTPException(status_code=409, detail="Item already taken down")
         tomb_seq = db.next_global_seq(conn)
         conn.execute(
             """
@@ -860,6 +866,77 @@ async def takedown_item(
     )
 
 
+def _audit_page(
+    conn: sqlite3.Connection,
+    admin: AuthenticatedAdmin,
+    *,
+    limit: int,
+    offset: int,
+    action: str | None = None,
+    username: str | None = None,
+    target_id: str | None = None,
+) -> list[dict[str, Any]]:
+    filters: list[str] = []
+    params: list[str | int] = []
+    if admin.role == "moderator":
+        if username is not None and username != admin.username:
+            raise HTTPException(status_code=403, detail="Only personal audit history is available")
+        filters.append("a.admin_id = ?")
+        params.append(admin.id)
+    elif username:
+        filters.append("adm.username = ?")
+        params.append(username)
+    if action:
+        filters.append("a.action = ?")
+        params.append(action)
+    if target_id:
+        filters.append("a.target_id = ?")
+        params.append(target_id)
+    where = " WHERE " + " AND ".join(filters) if filters else ""
+    rows = conn.execute(
+        f"""
+        SELECT a.id, a.admin_id, adm.username AS admin_username, a.action,
+               a.target_type, a.target_id, a.detail_json, a.created_at
+        FROM audit_logs a
+        LEFT JOIN admins adm ON adm.id = a.admin_id
+        {where}
+        ORDER BY a.created_at DESC, a.rowid DESC
+        LIMIT ? OFFSET ?
+        """,
+        [*params, limit, offset],
+    ).fetchall()
+    result = []
+    for row in rows:
+        entry = dict(row)
+        entry["detail"] = json.loads(entry.pop("detail_json") or "{}")
+        result.append(entry)
+    return result
+
+
+@router.get("/audit-logs")
+def get_audit_logs(
+    response: Response,
+    action: Literal["review_approve", "review_reject", "takedown"] | None = None,
+    username: str | None = Query(default=None, min_length=1, max_length=64),
+    target_id: str | None = Query(default=None, min_length=1, max_length=64),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
+    admin: AuthenticatedAdmin = Depends(require_audit_access),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    with db.read() as conn:
+        rows = _audit_page(
+            conn, admin, limit=limit + 1, offset=offset, action=action,
+            username=username, target_id=target_id,
+        )
+    return {
+        "items": rows[:limit],
+        "has_more": len(rows) > limit,
+        "scope": "personal" if admin.role == "moderator" else "team",
+    }
+
+
 @router.get("/stats")
 def get_admin_stats(
     admin: AuthenticatedAdmin = Depends(require_admin),
@@ -889,43 +966,7 @@ def get_admin_stats(
         ).fetchall()
         top_items = [serialize_meme_item(r, settings) for r in top_rows]
 
-        if admin.role == "super_admin":
-            audit_rows = conn.execute(
-                """
-                SELECT a.id, a.admin_id, adm.username AS admin_username, a.action,
-                       a.target_type, a.target_id, a.detail_json, a.created_at
-                FROM audit_logs a
-                LEFT JOIN admins adm ON adm.id = a.admin_id
-                ORDER BY a.created_at DESC
-                LIMIT 20
-                """
-            ).fetchall()
-        else:
-            audit_rows = conn.execute(
-                """
-                SELECT a.id, a.admin_id, adm.username AS admin_username, a.action,
-                       a.target_type, a.target_id, a.detail_json, a.created_at
-                FROM audit_logs a
-                LEFT JOIN admins adm ON adm.id = a.admin_id
-                WHERE a.admin_id = ?
-                ORDER BY a.created_at DESC
-                LIMIT 20
-                """,
-                (admin.id,),
-            ).fetchall()
-        recent_audits = [
-            {
-                "id": r["id"],
-                "admin_id": r["admin_id"],
-                "admin_username": r["admin_username"],
-                "action": r["action"],
-                "target_type": r["target_type"],
-                "target_id": r["target_id"],
-                "detail": json.loads(r["detail_json"] or "{}"),
-                "created_at": r["created_at"],
-            }
-            for r in audit_rows
-        ]
+        recent_audits = _audit_page(conn, admin, limit=20, offset=0)
 
     return {
         "pending_count": counts.get("pending", 0),

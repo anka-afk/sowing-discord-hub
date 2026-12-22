@@ -25,6 +25,7 @@ class ProcessedMedia:
     size_bytes: int
     sha256: str
     phash: str
+    duration_sec: int = 0
 
 
 def detect_magic_mime(data: bytes) -> str | None:

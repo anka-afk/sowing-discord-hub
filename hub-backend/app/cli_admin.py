@@ -15,6 +15,7 @@ from typing import Optional
 
 from app.config import Settings
 from app.db import Database, utc_now_iso
+from app.deps import ADMIN_ROLES
 from app.security import hash_password, salted_hmac, sha256_hex
 from app.ulid import generate_prefixed_id
 
@@ -53,8 +54,8 @@ def create_admin(
     password: str,
     role: str = "moderator",
 ) -> str:
-    if role not in ("moderator", "super_admin"):
-        raise ValueError("role must be 'moderator' or 'super_admin'")
+    if role not in ADMIN_ROLES:
+        raise ValueError(f"role must be one of {ADMIN_ROLES}")
     if len(username.strip()) < 2:
         raise ValueError("username must be at least 2 characters")
     if len(password) < 8:
@@ -122,7 +123,7 @@ def main(argv: Optional[list[str]] = None, settings: Optional[Settings] = None) 
     p_create = sub.add_parser("create", help="Create a new admin or moderator")
     p_create.add_argument("--username", required=True)
     p_create.add_argument("--password", required=True)
-    p_create.add_argument("--role", default="moderator", choices=["moderator", "super_admin"])
+    p_create.add_argument("--role", default="moderator", choices=ADMIN_ROLES)
 
     p_active = sub.add_parser("set-active", help="Enable or disable an admin account")
     p_active.add_argument("--username", required=True)

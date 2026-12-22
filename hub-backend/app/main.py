@@ -11,9 +11,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import Settings
 from app.db import Database
 from app.ratelimit import SlidingWindowRateLimiter
-from app.routers import admin, feed, feedback, instances, internal, meta, submissions
+from app.routers import admin, feed, feedback, instances, internal, meta, playback, submissions
 from app.security import CollectorReplayCache, hash_password
 from app.storage import create_storage
+from app.video import MAX_VIDEO_BYTES
 
 _COLLECTOR_ONLY_PATHS = frozenset(
     {
@@ -68,6 +69,7 @@ class CollectorRawBodyMiddleware:
         self.max_media_body_bytes = max(
             settings.max_image_bytes,
             settings.max_gif_bytes,
+            MAX_VIDEO_BYTES if settings.capability_video_file else 0,
         ) + 2 * 1024 * 1024
         self.max_json_body_bytes = settings.max_json_body_bytes
 
@@ -190,7 +192,7 @@ class SecurityHeadersMiddleware:
             return
 
         path = str(scope.get("path", ""))
-        is_media = path.startswith("/media/public/") or path.startswith("/api/v1/admin/media/")
+        is_media = path.startswith(("/media/public/", "/api/v1/admin/media/", "/api/v1/v/"))
 
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
@@ -256,6 +258,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.add_middleware(SecurityHeadersMiddleware, is_production=cfg.is_production)
 
     application.include_router(meta.router)
+    application.include_router(playback.router)
     application.include_router(instances.router)
     application.include_router(feed.router)
     application.include_router(submissions.router)

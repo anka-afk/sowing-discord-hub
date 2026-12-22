@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Response
 
 from app.config import Settings
+from app.video import MAX_VIDEO_BYTES, MAX_VIDEO_SECONDS, video_enabled
 from app.deps import get_settings
 from app.schemas import MetaCapabilities, MetaLimits, MetaResponse
 
@@ -20,10 +21,12 @@ def get_meta(
         hub_name=settings.hub_name,
         schema_version=settings.schema_version,
         capabilities=MetaCapabilities(
-            video_file=settings.capability_video_file,
+            video_file=video_enabled(settings),
             feedback=settings.capability_feedback,
         ),
         limits=MetaLimits(
+            max_video_bytes=MAX_VIDEO_BYTES,
+            max_video_seconds=MAX_VIDEO_SECONDS,
             max_image_bytes=settings.max_image_bytes,
             max_gif_bytes=settings.max_gif_bytes,
             max_images_per_submission=settings.max_images_per_submission,

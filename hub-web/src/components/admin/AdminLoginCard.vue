@@ -43,7 +43,7 @@ async function handleSubmit() {
       </div>
       <h1>管理员极速审核台</h1>
       <p class="muted login-sub">
-        请使用管理员凭证登录以进入键盘流审史台与 Kill Switch 控制台
+        登录后可按账号权限审核投稿或查看操作记录
       </p>
 
       <div v-if="errorMsg" class="alert alert-danger" style="width: 100%">

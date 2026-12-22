@@ -25,11 +25,6 @@ const props = defineProps<{
   siteKey?: string;
 }>();
 
-const emit = defineEmits<{
-  (e: 'verified', token: string): void;
-  (e: 'expired'): void;
-}>();
-
 const resolvedSiteKey = props.siteKey ?? (import.meta.env.VITE_TURNSTILE_SITE_KEY || '').trim();
 const isDevBypass = !resolvedSiteKey;
 const containerRef = ref<HTMLElement | null>(null);
@@ -56,23 +51,48 @@ function loadTurnstileScript(): Promise<void> {
   });
 }
 
-function reset() {
-  if (isDevBypass) {
-    emit('verified', 'dev-bypass-token');
-    return;
+let token = '';
+let loadFailed = false;
+let pending: { resolve: () => void; reject: (err: Error) => void } | undefined;
+
+function invalidate() {
+  token = '';
+  pending?.reject(new Error('人机验证未完成，请重新验证'));
+}
+
+// Each upload and the final submission are verified separately. Never reuse a
+// token, even on a network failure where the server may have consumed it.
+async function takeToken(): Promise<string> {
+  if (isDevBypass) return 'dev-bypass-token';
+  if (loadFailed) throw new Error(statusText.value);
+  if (pending) throw new Error('请等待上一次验证结束');
+  if (!token) {
+    containerRef.value?.scrollIntoView?.({ block: 'nearest' });
+    const timeout = window.setTimeout(invalidate, 90000);
+    try {
+      await new Promise<void>((resolve, reject) => { pending = { resolve, reject }; });
+    } finally {
+      window.clearTimeout(timeout);
+      pending = undefined;
+    }
   }
+  if (!token) throw new Error('人机验证已过期');
+  const result = token;
+  token = '';
+  return result;
+}
+
+function reset() {
   if (widgetId.value && window.turnstile) {
+    token = '';
     window.turnstile.reset(widgetId.value);
   }
 }
 
-defineExpose({ reset });
+defineExpose({ takeToken, reset });
 
 onMounted(async () => {
-  if (isDevBypass) {
-    emit('verified', 'dev-bypass-token');
-    return;
-  }
+  if (isDevBypass) return;
   try {
     await loadTurnstileScript();
     if (containerRef.value && window.turnstile) {
@@ -80,27 +100,31 @@ onMounted(async () => {
       widgetId.value = window.turnstile.render(containerRef.value, {
         sitekey: resolvedSiteKey,
         theme: 'auto',
-        callback: (token: string) => {
-          emit('verified', token);
+        callback: (value: string) => {
+          statusText.value = '';
+          token = value;
+          pending?.resolve();
         },
-        'expired-callback': () => {
-          emit('expired');
-        },
+        'expired-callback': invalidate,
         'error-callback': () => {
           statusText.value = '验证加载失败，请刷新重试';
-          emit('expired');
+          invalidate();
         },
       });
     }
   } catch {
+    loadFailed = true;
     statusText.value = 'Turnstile 脚本不可达，请检查网络或配置';
+    invalidate();
   }
 });
 
 onBeforeUnmount(() => {
+  invalidate();
   if (widgetId.value && window.turnstile) {
     try {
       window.turnstile.remove(widgetId.value);
+      widgetId.value = null;
     } catch {
       // ignore
     }

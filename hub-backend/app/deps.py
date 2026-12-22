@@ -111,7 +111,11 @@ def require_instance(
     return inst
 
 
-def resolve_admin_from_token(
+REVIEW_ROLES = ("moderator", "super_admin")
+ADMIN_ROLES = (*REVIEW_ROLES, "auditor")
+
+
+def _resolve_account(
     token: str | None,
     settings: Settings,
     db: Database,
@@ -132,7 +136,7 @@ def resolve_admin_from_token(
             "SELECT id, username, role, is_active, token_version FROM admins WHERE id = ?",
             (sub,),
         ).fetchone()
-        if row is None or int(row["is_active"]) != 1:
+        if row is None or int(row["is_active"]) != 1 or row["role"] not in ADMIN_ROLES:
             return None
         db_ver = int(row["token_version"])
         if jwt_ver != db_ver:
@@ -144,18 +148,34 @@ def resolve_admin_from_token(
         )
 
 
-def require_admin(
+def resolve_admin_from_token(
+    token: str | None, settings: Settings, db: Database,
+) -> AuthenticatedAdmin | None:
+    """Review privileges also gate private media and administrative submissions."""
+    account = _resolve_account(token, settings, db)
+    return account if account and account.role in REVIEW_ROLES else None
+
+
+def require_audit_access(
     request: Request,
     settings: Settings = Depends(get_settings),
     db: Database = Depends(get_db),
 ) -> AuthenticatedAdmin:
     token = extract_bearer_token(request)
-    admin = resolve_admin_from_token(token, settings, db)
+    admin = _resolve_account(token, settings, db)
     if admin is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Valid admin JWT required",
         )
+    return admin
+
+
+def require_admin(
+    admin: AuthenticatedAdmin = Depends(require_audit_access),
+) -> AuthenticatedAdmin:
+    if admin.role not in REVIEW_ROLES:
+        raise HTTPException(status_code=403, detail="Review privileges required")
     return admin
 
 

@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { Clock, ExternalLink, Hash, Share2, ThumbsDown, ThumbsUp } from 'lucide-vue-next';
 import type { MemeItem } from '@/types/api';
+import { videoSharePage } from '@/utils/video';
 import { formatRelativeTime, nsfwMeta } from '@/utils/format';
 import { useToast } from '@/composables/useToast';
 import BlockRenderer from '@/components/BlockRenderer.vue';
@@ -24,7 +25,7 @@ const toast = useToast();
 const nsfw = computed(() => nsfwMeta(props.item.nsfw_level ?? 0));
 
 async function copyShareLink() {
-  const url = `${window.location.origin}/m/${props.item.id}`;
+  const url = videoSharePage(props.item) || `${window.location.origin}/m/${props.item.id}`;
   try {
     await navigator.clipboard.writeText(url);
     toast.success('分享链接已复制', url);

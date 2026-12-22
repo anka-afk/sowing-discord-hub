@@ -5,7 +5,10 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 
+from starlette.concurrency import run_in_threadpool
+
 from app.config import Settings
+from app.video import MAX_VIDEO_BYTES, process_video
 from app.db import Database, utc_now_iso
 from app.deps import (
     extract_bearer_token,
@@ -48,7 +51,7 @@ async def process_and_store_submission_media(
     storage: StorageBackend,
     uploader_hash: str = "",
 ) -> MediaUploadResponse:
-    max_raw = max(settings.max_image_bytes, settings.max_gif_bytes) + 1024 * 1024
+    max_raw = max(settings.max_image_bytes, settings.max_gif_bytes, MAX_VIDEO_BYTES if settings.capability_video_file else 0) + 1024 * 1024
     raw_bytes = await file.read(max_raw + 1)
     if len(raw_bytes) > max_raw:
         raise HTTPException(
@@ -57,7 +60,10 @@ async def process_and_store_submission_media(
         )
 
     try:
-        processed = process_uploaded_media(raw_bytes, settings)
+        if raw_bytes[4:8] == b"ftyp" or file.content_type == "video/mp4":
+            processed = await run_in_threadpool(process_video, raw_bytes, settings)
+        else:
+            processed = process_uploaded_media(raw_bytes, settings)
     except MediaValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -130,9 +136,9 @@ async def process_and_store_submission_media(
                 """
                 INSERT INTO media_assets (
                     id, item_id, sha256, phash, mime_type, r2_key, url,
-                    w, h, size_bytes, visibility, uploader_hash, is_deleted, created_at
+                    w, h, size_bytes, visibility, uploader_hash, is_deleted, created_at, duration_sec
                 )
-                VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'private', ?, 0, ?)
+                VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'private', ?, 0, ?, ?)
                 """,
                 (
                     media_id,
@@ -146,6 +152,7 @@ async def process_and_store_submission_media(
                     processed.size_bytes,
                     uploader_hash,
                     utc_now_iso(),
+                    processed.duration_sec,
                 ),
             )
     except Exception:

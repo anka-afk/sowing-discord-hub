@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import shutil
 import socket
+import subprocess
 import sqlite3
 import sys
 import threading
@@ -20,7 +22,12 @@ from PIL import Image, ImageDraw
 # Wire all three real Python subprojects onto sys.path without modifying them
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HUB_BACKEND_DIR = REPO_ROOT / "hub-backend"
-PLUGIN_DIR = Path(os.environ.get("SOWING_PLUGIN_DIR", str(REPO_ROOT / "astrbot-plugin")))
+DEFAULT_PLUGIN_DIR = REPO_ROOT / "astrbot-plugin"
+if not DEFAULT_PLUGIN_DIR.is_dir():
+    DEFAULT_PLUGIN_DIR = REPO_ROOT.parent / "astrbot_sowing_discord"
+PLUGIN_DIR = Path(os.environ.get("SOWING_PLUGIN_DIR") or DEFAULT_PLUGIN_DIR).resolve()
+if not (PLUGIN_DIR / "sources" / "hub_source.py").is_file():
+    raise pytest.UsageError(f"找不到插件源码 {PLUGIN_DIR}，请将 SOWING_PLUGIN_DIR 指向插件仓库根目录")
 COLLECTOR_DIR = REPO_ROOT / "collector"
 
 for _p in (str(HUB_BACKEND_DIR), str(PLUGIN_DIR), str(COLLECTOR_DIR)):
@@ -677,6 +684,52 @@ async def test_e2e_gif_preservation_wilson_score_and_young_instance_guard(live_h
             await s.close()
         for d in dbs:
             d.close()
+
+
+@pytest.mark.asyncio
+async def test_optional_clip_roundtrip(tmp_path: Path):
+    """Exercise the opt-in wire format across both repositories, including plugin selection."""
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        pytest.skip("Requires FFmpeg and ffprobe")
+    path = tmp_path / "demo.mp4"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:size=96x96:rate=10",
+        "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+    ], check=True)
+    server = LiveHubServer(tmp_path)
+    server.settings.capability_video_file = True
+    server.settings.web_base_url = "https://example.org"
+    server.start()
+    db = SowingDB(tmp_path / "plugin_video.db")
+    source = HubSource("hub:official-main", server.base_url, db)
+    try:
+        result = await SubmitHandler(source, allowed_local_dirs=[tmp_path]).submit(
+            title="短视频", videos=[{"file": str(path)}],
+        )
+        assert result.ok, result.message
+        item_id = result.submission_id
+        async with httpx.AsyncClient(base_url=server.base_url) as client:
+            login = await client.post("/api/v1/admin/login", json={
+                "username": server.settings.admin_username, "password": server.settings.admin_password,
+            })
+            headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+            route = f"/api/v1/admin/items/{item_id}"
+            approved = await client.post(route + "/review", headers=headers, json={"action": "approve"})
+            assert approved.status_code == 200
+            await source.sync()
+            recorder = _SentRecorder()
+            pull = ManualPullHandler(db, Deduplicator(db), MemeFilter(), AstrBotSink(send_fn=recorder),
+                                     CommentaryGenerator(), [source])
+            sent = await pull.pull_and_deliver("telegram:GroupMessage:1")
+            assert sent.ok and sent.item.id == item_id
+            assert recorder.sent[0][1].chain[-1].text == f"[视频] https://example.org/m/{item_id}"
+            withdrawn = await client.post(route + "/takedown", headers=headers, json={"reason": "test"})
+            assert withdrawn.status_code == 200
+            assert (await source.sync()).tombstones_removed == 1
+    finally:
+        await source.close()
+        db.close()
+        server.stop()
 
 
 def test_e2e_hub_web_build_artifacts():

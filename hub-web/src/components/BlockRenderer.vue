@@ -168,6 +168,21 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
+      <div v-else-if="block.type === 'video_file'" class="clip">
+        <video
+          v-if="resolveUrl(block.url)"
+          :key="block.url"
+          :src="resolveUrl(block.url)"
+          :aria-label="title || '短视频'"
+          controls
+          playsinline
+          preload="none"
+          @keydown.stop
+        />
+        <span v-else>视频暂不可用</span>
+        <span v-if="block.duration_sec" class="muted">MP4 · {{ formatDuration(block.duration_sec) }}</span>
+      </div>
+
       <!-- Video Link Card -->
       <a
         v-else-if="block.type === 'video_link' && safeHttpUrl(block.url)"
@@ -330,6 +345,14 @@ onBeforeUnmount(() => {
 .chat-toggle-row {
   display: flex;
   justify-content: flex-start;
+}
+
+.clip video {
+  display: block;
+  width: 100%;
+  max-height: min(70vh, 600px);
+  background: #000;
+  border-radius: var(--radius-sm);
 }
 
 .video-card {

@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlparse
 from fastapi import HTTPException, status
 
 from app.config import Settings
+from app.video import video_enabled
 from app.security import is_allowed_video_link, sha256_hex, sign_admin_media_url
 
 
@@ -93,13 +94,14 @@ def _fetch_media_row(
     conn: sqlite3.Connection,
     media_id: str,
     *,
+    video: bool = False,
     require_unattached: bool = False,
     uploader_hash: str | None = None,
 ) -> sqlite3.Row:
     row = conn.execute(
         """
         SELECT id, item_id, sha256, phash, mime_type, r2_key, url, w, h, size_bytes,
-               visibility, uploader_hash, is_deleted
+               visibility, uploader_hash, is_deleted, duration_sec
         FROM media_assets
         WHERE id = ?
         """,
@@ -110,6 +112,8 @@ def _fetch_media_row(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Referenced media_id not found or deleted: {media_id}",
         )
+    if (row["mime_type"] == "video/mp4") != video:
+        raise HTTPException(status_code=422, detail="Media type does not match block")
     if require_unattached and row["item_id"] is not None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -156,15 +160,24 @@ def validate_and_normalize_blocks(
             )
         btype = blk.get("type")
         if btype == "video_file":
-            if not settings.capability_video_file:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="video_file blocks are disabled in MVP (capabilities.video_file=false)",
-                )
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="video_file not supported yet",
-            )
+            if not video_enabled(settings):
+                raise HTTPException(status_code=422, detail="video_file blocks are disabled")
+            mid = blk.get("media_id")
+            if not isinstance(mid, str) or not mid or "video_file" in block_types:
+                raise HTTPException(status_code=422, detail="Exactly one uploaded video is required")
+            if any(not isinstance(x, dict) or x.get("type") not in ("text", "video_file") for x in raw_blocks):
+                raise HTTPException(status_code=422, detail="A video can only be accompanied by text")
+            asset = _fetch_media_row(conn, mid, video=True, require_unattached=require_unattached,
+                                     uploader_hash=uploader_hash)
+            normalized.append({
+                "type": "video_file", "media_id": mid, "mime": asset["mime_type"],
+                "w": asset["w"], "h": asset["h"], "size_bytes": asset["size_bytes"],
+                "duration_sec": asset["duration_sec"],
+            })
+            hash_parts.append(f"video_file:{asset['sha256']}")
+            block_types.append("video_file")
+            media_ids.append(mid)
+            continue
 
         if btype == "text":
             text = str(blk.get("text", "")).strip()
@@ -320,6 +333,8 @@ def validate_and_normalize_blocks(
 
     if "chat_record" in block_types:
         content_type = "chat_record"
+    elif "video_file" in block_types:
+        content_type = "video_file"
     elif "video_link" in block_types and len(set(block_types)) == 1:
         content_type = "video_link"
     elif len(set(block_types)) == 1:
@@ -604,6 +619,9 @@ def serialize_meme_item(
         b = dict(blk)
         btype = b.get("type")
         if not for_admin:
+            if btype == "video_file":
+                b["url"] = f"{settings.api_base_url.rstrip('/')}/api/v1/v/{row['id']}"
+                b["play_page_url"] = f"{settings.web_base_url.rstrip('/')}/m/{row['id']}"
             # Strip internal media_id keys from public Schema v1.0 output
             b.pop("media_id", None)
             b.pop("cover_media_id", None)
@@ -617,7 +635,7 @@ def serialize_meme_item(
                 b["messages"] = _strip_chat_media_ids(b.get("messages") or [])
         else:
             # Sign private /api/v1/admin/media/{id} URLs with short-lived per-resource HMAC
-            if btype in ("image", "gif") and b.get("media_id"):
+            if btype in ("image", "gif", "video_file") and b.get("media_id"):
                 b["url"] = _sign_admin_url_if_private(b.get("url"), b.get("media_id"), settings)
             elif btype == "video_link" and b.get("cover_media_id"):
                 b["cover_url"] = _sign_admin_url_if_private(

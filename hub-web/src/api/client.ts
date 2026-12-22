@@ -1,4 +1,6 @@
 import type {
+  AdminAuditPage,
+  AuditAction,
   AdminLoginResponse,
   AdminQueueItem,
   AdminQueueResponse,
@@ -8,6 +10,8 @@ import type {
   AdminTakedownResponse,
   FeedResponse,
   HubMetaResponse,
+  LeaderboardPeriod,
+  LeaderboardResponse,
   MediaUploadResponse,
   MemeItem,
   NsfwLevel,
@@ -226,6 +230,12 @@ export class HubApiClient {
     });
   }
 
+  async getLeaderboard(period: LeaderboardPeriod, maxNsfw: NsfwLevel = 1): Promise<LeaderboardResponse> {
+    return this.request<LeaderboardResponse>('/api/v1/leaderboard', {
+      params: { period, max_nsfw: maxNsfw },
+    });
+  }
+
   async getRandom(params: {
     limit?: number;
     tags?: string[];
@@ -318,6 +328,16 @@ export class HubApiClient {
       auth: true,
       body: { reason },
     });
+  }
+
+  async getAuditLogs(params: {
+    action?: AuditAction;
+    username?: string;
+    target_id?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<AdminAuditPage> {
+    return this.request<AdminAuditPage>('/api/v1/admin/audit-logs', { auth: true, params });
   }
 
   async getAdminStats(): Promise<AdminStatsResponse> {

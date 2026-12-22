@@ -26,12 +26,13 @@ import type {
 } from '@/types/api';
 import { AVATAR_PALETTE } from '@/utils/chatRenderer';
 import { detectVideoPlatform, formatBytes, scanLocalPrivacyRisks } from '@/utils/format';
+import { validateClip, videoLimits } from '@/utils/video';
 import { FALLBACK_QUICK_TAGS, parseCustomTagInput } from '@/utils/tags';
 import { useToast } from '@/composables/useToast';
 import ChatPreviewCard from '@/components/ChatPreviewCard.vue';
 import TurnstileWidget from '@/components/TurnstileWidget.vue';
 
-type SubmitTab = 'media' | 'chat' | 'video' | 'text';
+type SubmitTab = 'media' | 'chat' | 'video' | 'clip' | 'text';
 
 interface UploadedMediaItem {
   localId: string;
@@ -73,7 +74,6 @@ const title = ref('');
 const submitterName = ref('');
 const selectedTags = ref<string[]>([]);
 const customTagInput = ref('');
-const turnstileToken = ref<string>('');
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null);
 
 // Media + text fields
@@ -89,6 +89,9 @@ const videoTitle = ref('');
 const videoDuration = ref<number | undefined>(undefined);
 const videoCover = ref<UploadedMediaItem | null>(null);
 const videoNote = ref('');
+const clip = ref<{ mediaId: string; previewUrl: string; name: string } | null>(null);
+const clipsEnabled = computed(() => meta.value?.capabilities?.video_file === true);
+const limits = computed(() => videoLimits(meta.value?.limits));
 
 // Chat record editor
 let rowCounter = 1;
@@ -114,6 +117,7 @@ const uploadingChatRowUid = ref<string | null>(null);
 
 // Submission state
 const submitting = ref(false);
+const busy = computed(() => submitting.value || uploadingMedia.value || uploadingChatRowUid.value !== null);
 const submittedResult = ref<{ submission_id: string; status: string } | null>(null);
 
 const createdObjectUrls: string[] = [];
@@ -212,12 +216,50 @@ function recordDuplicate(file: File, res: MediaUploadResponse) {
   toast.warning(
     '火星了！检测到重复内容',
     res.existing_status === 'approved' && res.existing_item_id
-      ? '该图已入库，可直接查看原条'
-      : '该图已在待审队列或历史记录中，已自动跳过',
+      ? '该内容已入库，可直接查看原条'
+      : '该内容已在待审队列或历史记录中，已自动跳过',
   );
 }
 
+async function uploadMedia(file: File) {
+  const widget = turnstileRef.value;
+  if (!widget) throw new Error('请先完成人机验证');
+  try {
+    return await api.uploadSubmissionMedia(file, await widget.takeToken());
+  } finally {
+    widget.reset();
+  }
+}
+
+function removeClip() {
+  if (clip.value) URL.revokeObjectURL(clip.value.previewUrl);
+  clip.value = null;
+}
+
+async function onClipChange(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !clipsEnabled.value || busy.value || clip.value) return;
+
+  uploadingMedia.value = true;
+  try {
+    await validateClip(file, limits.value);
+    const res = await uploadMedia(file);
+    if (res.duplicate) return recordDuplicate(file, res);
+    if (res.mime !== 'video/mp4' || !res.media_id) throw new Error('服务端没有返回有效的短视频');
+    if (turnstileRef.value) {
+      clip.value = { mediaId: res.media_id, previewUrl: URL.createObjectURL(file), name: file.name };
+    }
+  } catch (err) {
+    toast.error('短视频上传失败', err instanceof Error ? err.message : undefined);
+  } finally {
+    uploadingMedia.value = false;
+  }
+}
+
 async function handleMediaFiles(fileList: FileList | File[]) {
+  if (busy.value) return;
   const files = Array.from(fileList);
   if (files.length === 0) return;
 
@@ -232,7 +274,7 @@ async function handleMediaFiles(fileList: FileList | File[]) {
 
   for (const file of batch) {
     if (!file.type.startsWith('image/')) {
-      toast.error(`不支持的文件类型：${file.name}`, 'MVP 阶段仅支持静态图片与 GIF（≤5MB）');
+      toast.error(`不支持的文件类型：${file.name}`, '此处仅支持静态图片与 GIF');
       continue;
     }
     if (file.type === 'image/gif' && file.size > (meta.value?.limits?.max_gif_bytes ?? 5 * 1024 * 1024)) {
@@ -245,7 +287,7 @@ async function handleMediaFiles(fileList: FileList | File[]) {
     }
 
     try {
-      const res = await api.uploadSubmissionMedia(file, turnstileToken.value || undefined);
+      const res = await uploadMedia(file);
       if (res.duplicate) {
         recordDuplicate(file, res);
         continue;
@@ -289,13 +331,15 @@ function removeMedia(localId: string) {
 }
 
 async function onVideoCoverChange(e: Event) {
+  if (busy.value) return;
   const input = e.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
   input.value = '';
 
+  uploadingMedia.value = true;
   try {
-    const res = await api.uploadSubmissionMedia(file, turnstileToken.value || undefined);
+    const res = await uploadMedia(file);
     if (res.duplicate) {
       recordDuplicate(file, res);
       return;
@@ -314,6 +358,8 @@ async function onVideoCoverChange(e: Event) {
     toast.success('封面图已上传');
   } catch (err) {
     toast.error('封面图上传失败', err instanceof Error ? err.message : undefined);
+  } finally {
+    uploadingMedia.value = false;
   }
 }
 
@@ -353,6 +399,7 @@ function moveChatRow(idx: number, delta: -1 | 1) {
 }
 
 async function uploadChatInlineImage(row: EditableChatRow, e: Event) {
+  if (busy.value) return;
   const input = e.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
@@ -360,7 +407,7 @@ async function uploadChatInlineImage(row: EditableChatRow, e: Event) {
 
   uploadingChatRowUid.value = row.uid;
   try {
-    const res = await api.uploadSubmissionMedia(file, turnstileToken.value || undefined);
+    const res = await uploadMedia(file);
     if (res.duplicate) {
       recordDuplicate(file, res);
       return;
@@ -443,6 +490,16 @@ function buildSubmissionBlocks(): ContentBlock[] | null {
     return blocks;
   }
 
+  if (activeTab.value === 'clip') {
+    if (!clipsEnabled.value || !clip.value) {
+      toast.warning('请先上传一条 MP4 短视频');
+      return null;
+    }
+    if (videoNote.value.trim()) blocks.push({ type: 'text', text: videoNote.value.trim() });
+    blocks.push({ type: 'video_file', media_id: clip.value.mediaId });
+    return blocks;
+  }
+
   if (activeTab.value === 'video') {
     const url = videoUrl.value.trim();
     if (!url || !/^https?:\/\//i.test(url)) {
@@ -467,24 +524,24 @@ function buildSubmissionBlocks(): ContentBlock[] | null {
 }
 
 async function submitForm() {
+  if (busy.value || !turnstileRef.value) return;
   const blocks = buildSubmissionBlocks();
   if (!blocks) return;
 
-  if (!turnstileToken.value) {
-    toast.warning('请先完成人机验证');
-    return;
-  }
-
   submitting.value = true;
   try {
+    const token = await turnstileRef.value.takeToken();
     const res = await api.createSubmission({
       title: title.value.trim() || undefined,
       tags: selectedTags.value,
       blocks,
-      turnstile_token: turnstileToken.value,
-      submitter_name: submitterName.value.trim() || undefined,
+      turnstile_token: token,
+      attribution: submitterName.value.trim()
+        ? { submitter_name: submitterName.value.trim(), origin_label: 'Web 投稿' }
+        : undefined,
     });
     submittedResult.value = res;
+    removeClip();
     toast.success('投稿成功！已进入人工审核队列');
   } catch (err) {
     toast.error('投稿失败', err instanceof Error ? err.message : undefined);
@@ -497,6 +554,7 @@ async function submitForm() {
 function resetAll() {
   submittedResult.value = null;
   title.value = '';
+  submitterName.value = '';
   selectedTags.value = [];
   customTagInput.value = '';
   captionText.value = '';
@@ -525,7 +583,7 @@ function resetAll() {
       images: [],
     },
   ];
-  turnstileRef.value?.reset();
+  removeClip();
 }
 
 onMounted(async () => {
@@ -537,6 +595,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  removeClip();
   for (const url of createdObjectUrls) {
     URL.revokeObjectURL(url);
   }
@@ -580,6 +639,16 @@ onBeforeUnmount(() => {
         >
           <ImageIcon :size="16" />
           图片 / GIF
+        </button>
+        <button
+          v-if="clipsEnabled"
+          type="button"
+          class="mode-tab"
+          :class="{ active: activeTab === 'clip' }"
+          @click="activeTab = 'clip'"
+        >
+          <Film :size="16" />
+          MP4 短视频
         </button>
         <button
           type="button"
@@ -871,12 +940,34 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
+        <template v-else-if="activeTab === 'clip' && clipsEnabled">
+          <div class="alert alert-info">
+            每次限一条 H.264 MP4，最长 {{ limits.seconds }} 秒，最大 {{ limits.bytes / 1024 / 1024 }} MiB，可含一条 AAC 音轨。
+            请先检查画面和声音，移除个人信息。
+          </div>
+          <div v-if="clip" class="clip-preview">
+            <video :src="clip.previewUrl" controls playsinline preload="none" aria-label="短视频预览" />
+            <span>{{ clip.name }}</span>
+            <button type="button" class="btn btn-sm" :disabled="busy" @click="removeClip">
+              <Trash2 :size="14" />移除视频
+            </button>
+          </div>
+          <label v-else class="field">
+            <span class="field-label">{{ uploadingMedia ? '正在校验并上传…' : '选择 MP4 文件' }}</span>
+            <input type="file" class="input" accept="video/mp4,.mp4" :disabled="busy" @change="onClipChange" />
+          </label>
+          <label class="field">
+            <span class="field-label">视频说明（可选）</span>
+            <textarea v-model="videoNote" class="textarea" rows="2" placeholder="补充一点背景…" />
+          </label>
+        </template>
+
         <!-- TAB 3: Video Link Card -->
         <template v-else-if="activeTab === 'video'">
           <div class="alert alert-info">
             <div>
               <strong>外链视频卡片规范：</strong>
-              MVP 阶段不直接托管视频文件，请填写白名单视频链接（如 Bilibili / YouTube / 抖音等），可附上传封面图防破图。
+              请填写白名单视频链接（如 Bilibili / YouTube / 抖音等），可另行上传封面图。
             </div>
           </div>
 
@@ -992,16 +1083,12 @@ onBeforeUnmount(() => {
 
         <!-- Turnstile & Submit -->
         <div class="submit-footer">
-          <TurnstileWidget
-            ref="turnstileRef"
-            @verified="(t) => (turnstileToken = t)"
-            @expired="() => (turnstileToken = '')"
-          />
+          <TurnstileWidget ref="turnstileRef" />
 
           <button
             type="button"
             class="btn btn-primary btn-lg"
-            :disabled="submitting || uploadingMedia"
+            :disabled="busy"
             @click="submitForm"
           >
             <Send :size="16" />
@@ -1031,6 +1118,20 @@ onBeforeUnmount(() => {
 .page-head p {
   margin: 0;
   font-size: 14px;
+}
+
+.clip-preview {
+  display: grid;
+  justify-items: start;
+  overflow-wrap: anywhere;
+  gap: 10px;
+}
+
+.clip-preview video {
+  width: min(100%, 540px);
+  max-height: 50vh;
+  border-radius: var(--radius-sm);
+  background: #000;
 }
 
 .mode-tabs {

@@ -7,18 +7,20 @@
 - **首页广场 (`/`) & 单条详情 (`/m/:id`)**
   - 对接 `GET /api/v1/feed`、`GET /api/v1/random`、`GET /api/v1/items/{id}`
   - 支持按 `tags`、`max_nsfw`（L0/L1/L2）筛选与游标翻页
-  - 完整渲染全部 5 种 Block：`text`、`image`、`gif`、`chat_record`（优先展示 720px 切片图，支持折叠展开结构化气泡）、`video_link` 卡片
+  - 支持 `text`、`image`、`gif`、`chat_record`、`video_link` 与按站点能力开启的 `video_file`
   - 优雅处理 `410 Gone` 紧急下架墓碑状态
+- **史王榜 (`/leaderboard`)** 支持日榜、周榜、分级筛选和详情跳转。
 - **真人投稿页 (`/submit`)**
   - 支持图片/GIF 拖拽多图上传（`POST /api/v1/submissions/media`），命中 `duplicate: true` 立即友好提示「火星了」并按隐私规则决定展示已有详情链接或待审提示
-  - 内置结构化聊天记录编辑器（最多 20 条气泡、支持文字与插图、右侧实时所见即所得预览、本地隐私正则预警）
-  - 支持外链视频卡片与纯文本投稿；集成 Cloudflare Turnstile 组件（开发环境无 SiteKey 自动降级放行）
+  - 内置结构化聊天记录编辑器（最多 50 条气泡、支持文字与插图、右侧实时所见即所得预览、本地隐私正则预警）
+  - 支持白名单视频外链、纯文本以及按站点配置启用的 MP4 短视频。每次上传和最终提交分别获取 Turnstile 验证票据。
 - **管理员极速审核台 (`/admin`)**
+  - 审计面板支持个人与团队记录筛选。审核员只读本人记录，审计员可看全站记录，超级管理员可审单与下架。
   - JWT 登录（`POST /api/v1/admin/login`）与运营概览条（`GET /api/v1/admin/stats`）
   - 单卡聚焦 + 后 2 条待审媒体预加载 + 键盘流快捷键：`A` 通过、`R` 拒绝（`1` 重复 / `2` 违规 / `3` 质量低）、`N` 切换 `nsfw_level`、`T` 快选标签、`Space` 跳过
   - 决策辅助告警栏：展示后端 `similar_items`、投稿者过审率、服务端+本地正则隐私告警
-  - 浏览器端 Canvas 切片渲染引擎 (`src/utils/chatRenderer.ts`)：固定 `720px` 宽、严格按完整气泡边界分页、单张高度 `<= 1800px`、导出 `image/webp` 并在点击 `A` 通过时自动上传至 `POST /api/v1/admin/media` 随审单提交
-  - Kill Switch 紧急下架：支持按条目 ID 或已过审列表一键触发 `POST /api/v1/admin/items/{id}/takedown`
+  - 浏览器端 Canvas 切片渲染引擎 (`src/utils/chatRenderer.ts`)：固定 `1080px` 宽、按完整气泡边界分页、单张高度 `<= 1920px`、导出 `image/webp` 并在点击 `A` 通过时自动上传至 `POST /api/v1/admin/media` 随审单提交
+  - 超级管理员可使用 Kill Switch 紧急下架，支持按条目 ID 或已过审列表一键触发 `POST /api/v1/admin/items/{id}/takedown`
 
 ## 本地开发与构建
 

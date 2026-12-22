@@ -109,6 +109,8 @@ CREATE TABLE IF NOT EXISTS feedback_events (
 
 CREATE INDEX IF NOT EXISTS idx_feedback_item_action ON feedback_events(item_id, action);
 CREATE INDEX IF NOT EXISTS idx_feedback_item_group ON feedback_events(item_id, group_hash, action);
+CREATE INDEX IF NOT EXISTS idx_feedback_ranking ON feedback_events(created_at, item_id)
+    WHERE action IN ('like', 'dislike');
 
 CREATE TABLE IF NOT EXISTS submitter_reputation (
     submitter_hash TEXT PRIMARY KEY,
@@ -140,6 +142,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_admin_created ON audit_logs(admin_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_target_created ON audit_logs(target_id, created_at);
 
 CREATE TABLE IF NOT EXISTS pow_challenges (
     challenge_id TEXT PRIMARY KEY,
@@ -201,6 +205,8 @@ class Database:
     def _apply_migrations(self, conn: sqlite3.Connection) -> None:
         self._ensure_column(conn, "admins", "token_version", "INTEGER NOT NULL DEFAULT 1")
         self._ensure_column(conn, "media_assets", "uploader_hash", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column(conn, "media_assets", "duration_sec", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(conn, "media_assets", "last_played_at", "TEXT")
         self._ensure_column(conn, "items", "reviewed_at", "TEXT")
         self._ensure_column(conn, "items", "review_epoch", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column(conn, "feedback_events", "review_epoch", "INTEGER NOT NULL DEFAULT 0")

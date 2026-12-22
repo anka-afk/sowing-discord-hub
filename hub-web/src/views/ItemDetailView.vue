@@ -12,6 +12,7 @@ import {
 } from 'lucide-vue-next';
 import { api, ApiError } from '@/api/client';
 import type { MemeItem } from '@/types/api';
+import { videoSharePage } from '@/utils/video';
 import { formatRelativeTime, nsfwMeta } from '@/utils/format';
 import { useToast } from '@/composables/useToast';
 import BlockRenderer from '@/components/BlockRenderer.vue';
@@ -68,7 +69,7 @@ function buildShareText(current: MemeItem | null, url: string): string {
 }
 
 async function copyLink() {
-  const url = window.location.href;
+  const url = (item.value && videoSharePage(item.value)) || window.location.href;
   const text = buildShareText(item.value, url);
   try {
     await navigator.clipboard.writeText(text);

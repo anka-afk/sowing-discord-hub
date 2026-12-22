@@ -2,6 +2,8 @@
 
 FastAPI + SQLite (WAL) + Cloudflare R2 / Local Storage backend implementing Schema v1.0 for AstrBot Sowing Discord v2.
 
+For the shared development environment, test commands, leaderboard, review roles and opt-in MP4 settings, see the [repository guide](../README.md). Paths below assume a separate virtual environment inside this directory.
+
 ## Quick Start (Local Development)
 
 ```powershell
@@ -18,7 +20,7 @@ copy .env.example .env
 
 ## Scheduled Cleanup Job
 
-Deletes media blobs of `rejected` items after 7 days (and stale unreviewed `pending` items after 21 days) while preserving `sha256` and `phash` hashes to prevent re-submissions:
+Withdraws approved short videos after 30 days without playback. Deletes media blobs of `rejected` items after 7 days (and stale unreviewed `pending` items after 21 days) while preserving `sha256` and `phash` hashes to prevent re-submissions:
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.jobs

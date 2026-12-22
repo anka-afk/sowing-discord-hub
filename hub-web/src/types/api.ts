@@ -89,12 +89,23 @@ export interface VideoLinkBlock {
   duration_sec?: number;
 }
 
+export interface VideoFileBlock {
+  type: 'video_file';
+  media_id?: string;
+  url?: string;
+  play_page_url?: string;
+  duration_sec?: number;
+  w?: number;
+  h?: number;
+}
+
 export type ContentBlock =
   | TextBlock
   | ImageBlock
   | GifBlock
   | ChatRecordBlock
-  | VideoLinkBlock;
+  | VideoLinkBlock
+  | VideoFileBlock;
 
 export interface MemeStats {
   likes: number;
@@ -126,7 +137,18 @@ export interface MemeItem {
   blocks: ContentBlock[];
 }
 
+export type LeaderboardPeriod = 'day' | 'week';
+
+export interface LeaderboardResponse {
+  period: LeaderboardPeriod;
+  starts_at: string;
+  as_of: string;
+  entries: Array<{ item: MemeItem; likes: number; dislikes: number; score: number }>;
+}
+
 export interface HubLimits {
+  max_video_bytes?: number;
+  max_video_seconds?: number;
   max_image_bytes: number;
   max_gif_bytes: number;
   max_images_per_submission: number;
@@ -174,7 +196,7 @@ export interface SubmissionCreateRequest {
   tags?: string[];
   blocks: ContentBlock[];
   turnstile_token?: string;
-  submitter_name?: string;
+  attribution?: MemeAttribution;
 }
 
 export interface SubmissionCreateResponse {
@@ -185,7 +207,7 @@ export interface SubmissionCreateResponse {
 export interface AdminUser {
   id: string;
   username: string;
-  role: 'super_admin' | 'moderator' | string;
+  role: 'super_admin' | 'moderator' | 'auditor' | string;
 }
 
 export interface AdminLoginResponse {
@@ -225,6 +247,7 @@ export interface PrivacyWarning {
 }
 
 export interface AdminQueueItem extends MemeItem {
+  review_epoch?: number;
   source_type?: string;
   content_type?: string;
   reject_reason?: string | null;
@@ -242,6 +265,7 @@ export interface AdminQueueResponse {
 }
 
 export interface AdminReviewRequest {
+  expected_review_epoch?: number;
   action: 'approve' | 'reject';
   title?: string;
   summary?: string;
@@ -266,6 +290,32 @@ export interface AdminTakedownResponse {
   tombstone_seq: number;
 }
 
+export type AuditAction = 'review_approve' | 'review_reject' | 'takedown';
+
+export interface AdminAuditEntry {
+  id: string;
+  admin_id: string | null;
+  admin_username: string | null;
+  action: AuditAction;
+  target_id: string;
+  target_type: string;
+  detail: {
+    reason?: string;
+    seq?: number;
+    tags?: string[];
+    nsfw_level?: number;
+    tombstone_seq?: number;
+    deleted_media_count?: number;
+  };
+  created_at: string;
+}
+
+export interface AdminAuditPage {
+  items: AdminAuditEntry[];
+  scope: 'personal' | 'team';
+  has_more: boolean;
+}
+
 export interface AdminStatsResponse {
   pending_count?: number;
   pending_recheck_count?: number;
@@ -288,14 +338,7 @@ export interface AdminStatsResponse {
     likes?: number;
     dislikes?: number;
   }>;
-  recent_audit_logs?: Array<{
-    id?: string | number;
-    admin_id?: string;
-    action: string;
-    target_id?: string;
-    detail?: string;
-    created_at?: string;
-  }>;
+  recent_audit_logs?: AdminAuditEntry[];
   queue_backlog?: number;
   recheck_backlog?: number;
 }

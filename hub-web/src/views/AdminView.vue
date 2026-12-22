@@ -9,6 +9,7 @@ import {
   Edit3,
   ExternalLink,
   Hash,
+  History,
   Keyboard,
   Layers,
   LogOut,
@@ -50,12 +51,13 @@ import {
 } from '@/utils/tags';
 import BlockRenderer from '@/components/BlockRenderer.vue';
 import ChatPreviewCard from '@/components/ChatPreviewCard.vue';
+import AdminAuditPanel from '@/components/admin/AdminAuditPanel.vue';
 import AdminLoginCard from '@/components/admin/AdminLoginCard.vue';
 import AdminStatsBar from '@/components/admin/AdminStatsBar.vue';
 import AdminKillSwitchPanel from '@/components/admin/AdminKillSwitchPanel.vue';
 import AdminChatEditNodes from '@/components/admin/AdminChatEditNodes.vue';
 
-type AdminMode = 'pending' | 'pending_recheck' | 'killswitch';
+type AdminMode = 'pending' | 'pending_recheck' | 'killswitch' | 'audit';
 
 const REJECT_REASONS = [
   { key: '1', code: 'duplicate', label: '重复 / 火星了' },
@@ -67,7 +69,10 @@ const { isAuthenticated, user, setSession, clearSession } = useAuth();
 const toast = useToast();
 const isSuperAdmin = computed(() => user.value?.role === 'super_admin');
 
-const activeMode = ref<AdminMode>('pending');
+const isAuditor = computed(() => user.value?.role === 'auditor');
+const activeMode = ref<AdminMode>(isAuditor.value ? 'audit' : 'pending');
+const reviewing = computed(() => activeMode.value === 'pending' || activeMode.value === 'pending_recheck');
+let queueRequest = 0;
 const stats = ref<AdminStatsResponse | null>(null);
 const queue = ref<AdminQueueItem[]>([]);
 const currentIndex = ref(0);
@@ -224,6 +229,7 @@ function syncEditorsFromCurrent() {
   revokeRenderedSlices(renderedSlices.value);
   renderedSlices.value = [];
   showRejectModal.value = false;
+  customRejectReason.value = '';
   showChatEditor.value = false;
   showTextEditor.value = false;
   customTag.value = '';
@@ -305,9 +311,12 @@ async function fetchMetaTags() {
 }
 
 async function fetchStats() {
+  const session = user.value;
   try {
-    stats.value = await api.getAdminStats();
+    const result = await api.getAdminStats();
+    if (session === user.value) stats.value = result;
   } catch (err) {
+    if (session !== user.value) return;
     if (err instanceof ApiError && err.status === 401) {
       handleUnauthorized();
     }
@@ -315,7 +324,8 @@ async function fetchStats() {
 }
 
 async function fetchQueue() {
-  if (activeMode.value === 'killswitch') return;
+  if (!reviewing.value || isAuditor.value) return;
+  const request = ++queueRequest;
   loadingQueue.value = true;
   try {
     const res = await api.getAdminQueue({
@@ -323,29 +333,44 @@ async function fetchQueue() {
       limit: 30,
       offset: 0,
     });
+    if (request !== queueRequest) return;
     queue.value = res.items ?? [];
     currentIndex.value = 0;
     syncEditorsFromCurrent();
     preloadUpcomingMedia();
   } catch (err) {
+    if (request !== queueRequest) return;
     if (err instanceof ApiError && err.status === 401) {
       handleUnauthorized();
       return;
     }
     toast.error('拉取审核队列失败', err instanceof Error ? err.message : undefined);
   } finally {
-    loadingQueue.value = false;
+    if (request === queueRequest) loadingQueue.value = false;
   }
 }
 
-function handleUnauthorized() {
+function resetSession() {
+  ++queueRequest;
+  loadingQueue.value = false;
   clearSession();
   activeMode.value = 'pending';
+  queue.value = [];
+  stats.value = null;
+  syncEditorsFromCurrent();
+}
+
+function handleUnauthorized() {
+  resetSession();
   toast.warning('管理员登录已过期，请重新登录');
 }
 
 function onLoggedIn(session: AdminLoginResponse) {
   setSession(session);
+  if (isAuditor.value) {
+    activeMode.value = 'audit';
+    return;
+  }
   if (!isSuperAdmin.value && activeMode.value === 'killswitch') {
     activeMode.value = 'pending';
   }
@@ -355,10 +380,7 @@ function onLoggedIn(session: AdminLoginResponse) {
 }
 
 function logout() {
-  clearSession();
-  activeMode.value = 'pending';
-  queue.value = [];
-  stats.value = null;
+  resetSession();
   toast.info('已退出管理员登录');
 }
 
@@ -598,6 +620,7 @@ async function approveCurrent() {
     busyStage.value = '正在提交审核通过…';
     const resp = await api.reviewItem(item.id, {
       action: 'approve',
+      expected_review_epoch: item.review_epoch,
       title: editTitle.value.trim() || undefined,
       summary: editSummary.value.trim() || undefined,
       tags: finalTags,
@@ -626,11 +649,19 @@ async function approveCurrent() {
       handleUnauthorized();
       return;
     }
+    if (handleReviewConflict(err)) return;
     toast.error('审核通过失败', err instanceof Error ? err.message : undefined);
   } finally {
     actionBusy.value = false;
     busyStage.value = '';
   }
+}
+
+function handleReviewConflict(err: unknown) {
+  if (!(err instanceof ApiError) || err.status !== 409) return false;
+  toast.warning('该条目已由其他人处理或进入新一轮复核，已跳过');
+  removeCurrentAndAdvance();
+  return true;
 }
 
 async function rejectCurrent(reasonCode: string) {
@@ -642,6 +673,7 @@ async function rejectCurrent(reasonCode: string) {
   try {
     await api.reviewItem(item.id, {
       action: 'reject',
+      expected_review_epoch: item.review_epoch,
       reject_reason: reasonCode,
     });
     toast.info(`已拒绝条目`, `原因：${reasonCode}`);
@@ -653,6 +685,7 @@ async function rejectCurrent(reasonCode: string) {
       handleUnauthorized();
       return;
     }
+    if (handleReviewConflict(err)) return;
     toast.error('拒绝操作失败', err instanceof Error ? err.message : undefined);
   } finally {
     actionBusy.value = false;
@@ -672,7 +705,8 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  if (!isAuthenticated.value || activeMode.value === 'killswitch' || !currentItem.value) return;
+  if (!isAuthenticated.value || !reviewing.value || !currentItem.value) return;
+  if (loadingQueue.value || actionBusy.value || e.repeat) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
   if (e.key === 'Escape') {
@@ -738,7 +772,11 @@ watch(activeMode, (next) => {
     activeMode.value = 'pending';
     return;
   }
-  if (next !== 'killswitch' && isAuthenticated.value) {
+  ++queueRequest;
+  loadingQueue.value = false;
+  queue.value = [];
+  syncEditorsFromCurrent();
+  if (reviewing.value && isAuthenticated.value) {
     fetchQueue();
   }
 });
@@ -763,7 +801,7 @@ watch(
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown);
-  if (isAuthenticated.value) {
+  if (isAuthenticated.value && !isAuditor.value) {
     fetchMetaTags();
     fetchStats();
     fetchQueue();
@@ -779,7 +817,7 @@ onBeforeUnmount(() => {
 <template>
   <AdminLoginCard v-if="!isAuthenticated" @logged-in="onLoggedIn" />
 
-  <div v-else class="container admin-page" :class="{ 'has-mobile-dock': Boolean(currentItem) && activeMode !== 'killswitch' }">
+  <div v-else class="container admin-page" :class="{ 'has-mobile-dock': Boolean(currentItem) && reviewing }">
     <!-- Top Admin Bar -->
     <header class="admin-topbar">
       <div class="topbar-title-group">
@@ -791,10 +829,11 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="topbar-actions">
-        <div class="mode-switch">
+        <div v-if="!isAuditor" class="mode-switch">
           <button
             type="button"
             class="btn btn-sm"
+            :disabled="actionBusy"
             :class="{ 'btn-primary': activeMode === 'pending' }"
             @click="activeMode = 'pending'"
           >
@@ -803,13 +842,24 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn btn-sm"
+            :disabled="actionBusy"
             :class="{ 'btn-primary': activeMode === 'pending_recheck' }"
             @click="activeMode = 'pending_recheck'"
           >
             复核 ({{ stats?.pending_recheck_count ?? 0 }})
           </button>
           <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="actionBusy"
+            :class="{ 'btn-primary': activeMode === 'audit' }"
+            @click="activeMode = 'audit'"
+          >
+            <History :size="14" /> 审计
+          </button>
+          <button
             v-if="isSuperAdmin"
+            :disabled="actionBusy"
             type="button"
             class="btn btn-sm"
             :class="{ 'btn-danger': activeMode === 'killswitch' }"
@@ -820,10 +870,10 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="util-actions">
-          <button type="button" class="btn btn-sm" @click="fetchStats(); fetchQueue()">
+          <button v-if="activeMode !== 'audit'" type="button" class="btn btn-sm" :disabled="actionBusy || loadingQueue" @click="fetchStats(); fetchQueue()">
             <RefreshCw :size="14" /> <span class="hide-xs">刷新</span>
           </button>
-          <button type="button" class="btn btn-sm btn-ghost" @click="logout">
+          <button type="button" class="btn btn-sm btn-ghost" :disabled="actionBusy" @click="logout">
             <LogOut :size="14" /> <span class="hide-xs">退出</span>
           </button>
         </div>
@@ -831,11 +881,17 @@ onBeforeUnmount(() => {
     </header>
 
     <!-- Stats Bar -->
-    <AdminStatsBar :stats="stats" />
+    <AdminStatsBar v-if="activeMode !== 'audit'" :stats="stats" />
+
+    <AdminAuditPanel
+      v-if="activeMode === 'audit'"
+      :team="isSuperAdmin || isAuditor"
+      @unauthorized="handleUnauthorized"
+    />
 
     <!-- Mode: Kill Switch (super_admin only) -->
     <AdminKillSwitchPanel
-      v-if="activeMode === 'killswitch' && isSuperAdmin"
+      v-else-if="activeMode === 'killswitch' && isSuperAdmin"
       @takedown-done="fetchStats()"
     />
 
@@ -1253,7 +1309,7 @@ onBeforeUnmount(() => {
 
     <!-- Sticky Mobile Review Action Dock (<= 920px) -->
     <div
-      v-if="currentItem && activeMode !== 'killswitch'"
+      v-if="currentItem && reviewing && !loadingQueue"
       class="mobile-review-dock"
       role="region"
       aria-label="移动端快捷审核操作"
@@ -1304,7 +1360,7 @@ onBeforeUnmount(() => {
     <!-- Reject Reason Modal / Bottom Sheet (works cleanly on both Desktop & Mobile) -->
     <Teleport to="body">
       <div
-        v-if="showRejectModal && currentItem"
+        v-if="showRejectModal && currentItem && reviewing"
         class="reject-backdrop"
         @click="showRejectModal = false"
       >

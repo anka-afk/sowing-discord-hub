@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import random
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
@@ -12,7 +12,7 @@ from app.config import Settings
 from app.db import Database
 from app.deps import get_db, get_settings
 from app.security import sha256_hex
-from app.services import serialize_meme_item
+from app.services import compute_wilson_score, serialize_meme_item
 
 router = APIRouter(prefix="/api/v1", tags=["feed"])
 
@@ -215,6 +215,69 @@ def get_feed(
         content=body,
         headers={"ETag": etag, "Cache-Control": "no-cache"},
     )
+
+
+@router.get("/leaderboard")
+def get_leaderboard(
+    response: Response,
+    period: Literal["day", "week"] = "day",
+    max_nsfw: int = Query(default=1, ge=0, le=2),
+    limit: int = Query(default=20, ge=1, le=50),
+    settings: Settings = Depends(get_settings),
+    db: Database = Depends(get_db),
+) -> dict[str, Any]:
+    """北京时间今日或本周（周一开始）的有效赞踩榜，以服务端收票时间为准。"""
+    now = datetime.now(timezone(timedelta(hours=8))).replace(microsecond=0)
+    start = now.replace(hour=0, minute=0, second=0)
+    if period == "week":
+        start -= timedelta(days=start.weekday())
+
+    # Keep the time window on indexed UTC values. Fetch payloads only for winners.
+    with db.read() as conn:
+        conn.create_function("wilson", 2, compute_wilson_score, deterministic=True)
+        rows = conn.execute(
+            """
+            WITH votes AS (
+                SELECT f.item_id, f.review_epoch, SUM(f.action = 'like') AS up,
+                       SUM(f.action = 'dislike') AS down
+                FROM feedback_events f
+                JOIN bot_instances b ON b.instance_id = f.instance_id AND b.is_banned = 0
+                WHERE f.action IN ('like', 'dislike') AND f.created_at BETWEEN ? AND ?
+                GROUP BY f.item_id, f.review_epoch
+                HAVING up > 0
+            ), ranked AS (
+                SELECT v.item_id, i.seq, up, down, wilson(up, down) AS period_score
+                FROM votes v JOIN items i ON i.id = v.item_id AND i.review_epoch = v.review_epoch
+                WHERE i.status = 'approved' AND i.seq IS NOT NULL AND i.nsfw_level <= ?
+                ORDER BY period_score DESC, up DESC, seq DESC LIMIT ?
+            )
+            SELECT i.*, r.up, r.down, r.period_score
+            FROM ranked r JOIN items i ON i.id = r.item_id
+            ORDER BY r.period_score DESC, r.up DESC, r.seq DESC
+            """,
+            (
+                start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                max_nsfw,
+                limit,
+            ),
+        ).fetchall()
+
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "period": period,
+        "starts_at": start.isoformat(),
+        "as_of": now.isoformat(),
+        "entries": [
+            {
+                "item": serialize_meme_item(row, settings),
+                "likes": row["up"],
+                "dislikes": row["down"],
+                "score": row["period_score"],
+            }
+            for row in rows
+        ],
+    }
 
 
 @router.get("/random")

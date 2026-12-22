@@ -18,6 +18,8 @@ def test_healthz_and_meta(client):
     assert data["capabilities"]["video_file"] is False
     assert data["capabilities"]["feedback"] is True
     assert data["limits"] == {
+        "max_video_bytes": 8388608,
+        "max_video_seconds": 15,
         "max_image_bytes": 10485760,
         "max_gif_bytes": 5242880,
         "max_images_per_submission": 20,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useRoute } from 'vue-router';
-import { Compass, Flame, Moon, PlusCircle, ShieldCheck, Sun } from 'lucide-vue-next';
+import { Compass, Flame, Moon, PlusCircle, ShieldCheck, Sun, Trophy } from 'lucide-vue-next';
 import { useTheme } from '@/composables/useTheme';
 import { useAuth } from '@/composables/useAuth';
 
@@ -26,6 +26,10 @@ const { isAuthenticated, user } = useAuth();
         <RouterLink to="/" class="nav-link" :class="{ active: route.path === '/' }">
           <Compass :size="15" />
           史库广场
+        </RouterLink>
+        <RouterLink to="/leaderboard" class="nav-link" :class="{ active: route.path === '/leaderboard' }">
+          <Trophy :size="15" />
+          史王榜
         </RouterLink>
         <RouterLink to="/submit" class="nav-link" :class="{ active: route.path === '/submit' }">
           <PlusCircle :size="15" />
@@ -58,6 +62,10 @@ const { isAuthenticated, user } = useAuth();
     <RouterLink to="/" class="tabbar-item" :class="{ active: route.path === '/' }">
       <Compass :size="20" />
       <span>史库广场</span>
+    </RouterLink>
+    <RouterLink to="/leaderboard" class="tabbar-item" :class="{ active: route.path === '/leaderboard' }">
+      <Trophy :size="20" />
+      <span>史王榜</span>
     </RouterLink>
     <RouterLink to="/submit" class="tabbar-item" :class="{ active: route.path === '/submit' }">
       <PlusCircle :size="20" />
@@ -191,9 +199,14 @@ const { isAuthenticated, user } = useAuth();
   display: none;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 780px) {
   .brand-sub {
     display: none;
+  }
+
+  .nav-link {
+    padding-inline: 8px;
+    white-space: nowrap;
   }
 }
 
@@ -219,7 +232,7 @@ const { isAuthenticated, user } = useAuth();
     bottom: 0;
     z-index: 60;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     background: var(--bg-glass);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);

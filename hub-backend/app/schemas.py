@@ -12,6 +12,8 @@ class MetaCapabilities(BaseModel):
 
 
 class MetaLimits(BaseModel):
+    max_video_bytes: int
+    max_video_seconds: int
     max_image_bytes: int
     max_gif_bytes: int
     max_images_per_submission: int
@@ -161,6 +163,7 @@ class RenderedImageRef(BaseModel):
 
 
 class AdminReviewRequest(BaseModel):
+    expected_review_epoch: int | None = Field(default=None, ge=0, strict=True)
     action: Literal["approve", "reject"]
     title: str | None = Field(default=None, max_length=200)
     summary: str | None = Field(default=None, max_length=300)
