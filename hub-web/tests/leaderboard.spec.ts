@@ -11,11 +11,11 @@ afterEach(() => vi.restoreAllMocks());
 describe('史王排行榜', () => {
   it.each([undefined, true])('gates both navigation menus on server capability %s', async (leaderboard) => {
     vi.spyOn(api, 'getMeta').mockResolvedValue({
-      capabilities: { leaderboard },
+      capabilities: { leaderboard, crowd_review: leaderboard },
     } as HubMetaResponse);
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: ['/', '/leaderboard', '/admin', '/submit'].map(path => ({ path, component: AppHeader })),
+      routes: ['/', '/leaderboard', '/crowd', '/admin', '/submit'].map(path => ({ path, component: AppHeader })),
     });
     await router.push('/');
     const root = document.createElement('div');
@@ -25,6 +25,7 @@ describe('史王排行榜', () => {
       await nextTick();
       await nextTick();
       expect(root.querySelectorAll('a[href="/leaderboard"]')).toHaveLength(leaderboard ? 2 : 0);
+      expect(root.querySelectorAll('a[href="/crowd"]')).toHaveLength(leaderboard ? 2 : 0);
       expect(root.querySelectorAll('a[href="/submit"]')).toHaveLength(2);
     } finally {
       app.unmount();

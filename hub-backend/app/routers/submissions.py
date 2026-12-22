@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
 
 from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings
+from app.crowd import assert_origin, record_submission
+from app.crowd_policy import eligible
 from app.video import MAX_VIDEO_BYTES, process_video
 from app.db import Database, utc_now_iso
 from app.deps import (
@@ -271,6 +273,7 @@ async def upload_submission_media(
 )
 async def create_submission(
     request: Request,
+    response: Response,
     body: SubmissionCreateRequest,
     settings: Settings = Depends(get_settings),
     db: Database = Depends(get_db),
@@ -282,6 +285,11 @@ async def create_submission(
     source_type = "web"
     identity_raw = f"ip:{client_ip}"
     is_admin_caller = False
+    offer_crowd = bool(
+        body.crowd_review and settings.capability_crowd_review and not bearer and not user_token
+    )
+    if offer_crowd:
+        assert_origin(request, settings)
 
     if bearer:
         inst = resolve_instance_from_token(bearer, db)
@@ -443,4 +451,11 @@ async def create_submission(
                 (submission_id, mid),
             )
 
-    return SubmissionCreateResponse(submission_id=submission_id, status="pending")
+        enrolled = False
+        if offer_crowd:
+            row = conn.execute("SELECT * FROM items WHERE id = ?", (submission_id,)).fetchone()
+            if eligible(row, settings):
+                record_submission(conn, request, response, settings, submission_id)
+                enrolled = True
+
+    return SubmissionCreateResponse(submission_id=submission_id, crowd_review=enrolled)

@@ -8,6 +8,11 @@ import type {
   AdminReviewResponse,
   AdminStatsResponse,
   AdminTakedownResponse,
+  CrowdDecision,
+  CrowdMember,
+  CrowdSubmission,
+  CrowdProfile,
+  CrowdTask,
   FeedResponse,
   HubMetaResponse,
   LeaderboardPeriod,
@@ -151,6 +156,7 @@ export class HubApiClient {
       body?: unknown;
       formData?: FormData;
       auth?: boolean;
+      crowd?: boolean;
       headers?: Record<string, string>;
     } = {},
   ): Promise<T> {
@@ -176,6 +182,8 @@ export class HubApiClient {
       method: options.method ?? 'GET',
       headers,
       body: bodyPayload,
+      // The anonymous review cookie lives on the API host, separate from admin JWTs.
+      ...(options.crowd ? { credentials: 'include', cache: 'no-store', redirect: 'error' } as const : {}),
     });
 
     if (!res.ok) {
@@ -278,7 +286,20 @@ export class HubApiClient {
     return this.request<SubmissionCreateResponse>('/api/v1/submissions', {
       method: 'POST',
       body: payload,
+      crowd: payload.crowd_review === true,
     });
+  }
+
+  getCrowdProfile(): Promise<CrowdProfile> {
+    return this.request('/api/v1/crowd/me', { crowd: true });
+  }
+
+  getCrowdTask(): Promise<{ task: CrowdTask | null }> {
+    return this.request('/api/v1/crowd/next', { method: 'POST', crowd: true, body: {} });
+  }
+
+  voteCrowd(ticket: string, decision: CrowdDecision): Promise<{ ok: true }> {
+    return this.request('/api/v1/crowd/vote', { method: 'POST', crowd: true, body: { ticket, decision } });
   }
 
   // --- Admin Endpoints ---
@@ -349,6 +370,30 @@ export class HubApiClient {
     return this.request<AdminStatsResponse>('/api/v1/admin/stats', {
       auth: true,
     });
+  }
+
+  myCrowdSubmissions(offset = 0) {
+    return this.request<{ items: CrowdSubmission[]; has_more: boolean }>(
+      '/api/v1/crowd/submissions', { crowd: true, params: { offset } },
+    );
+  }
+
+  appealCrowdSubmission(id: string) {
+    return this.request<{ ok: boolean }>(
+      `/api/v1/crowd/submissions/${encodeURIComponent(id)}/appeal`, { crowd: true, method: 'POST', body: {} },
+    );
+  }
+
+  getCrowdMembers(itemId: string, offset: number) {
+    return this.request<{ items: CrowdMember[]; has_more: boolean }>(
+      '/api/v1/admin/crowd/members', { auth: true, params: { item_id: itemId || undefined, offset } },
+    );
+  }
+
+  restrictCrowdMember(alias: string, banned: boolean) {
+    return this.request<{ ok: boolean }>(
+      `/api/v1/admin/crowd/members/${encodeURIComponent(alias)}`, { auth: true, method: 'POST', body: { banned } },
+    );
   }
 
   async fetchBlobWithAuth(url: string): Promise<Blob> {

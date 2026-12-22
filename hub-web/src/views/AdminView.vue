@@ -52,6 +52,7 @@ import {
 import BlockRenderer from '@/components/BlockRenderer.vue';
 import ChatPreviewCard from '@/components/ChatPreviewCard.vue';
 import AdminAuditPanel from '@/components/admin/AdminAuditPanel.vue';
+import CrowdModeration from '@/components/CrowdModeration.vue';
 import AdminLoginCard from '@/components/admin/AdminLoginCard.vue';
 import AdminStatsBar from '@/components/admin/AdminStatsBar.vue';
 import AdminKillSwitchPanel from '@/components/admin/AdminKillSwitchPanel.vue';
@@ -83,6 +84,7 @@ const busyStage = ref('');
 // Tagging state (dynamic server catalog + local MRU + last-approved reuse)
 const serverTags = ref<string[]>([]);
 const hasAuditLogs = ref(false);
+const hasCrowd = ref(false);
 const recentTags = ref<string[]>(loadRecentTags());
 const lastApprovedTags = ref<string[]>(loadLastApprovedTags());
 const showAllTags = ref(false);
@@ -304,6 +306,7 @@ async function fetchMetaTags() {
   try {
     const meta = await api.getMeta();
     hasAuditLogs.value = meta.capabilities?.audit_logs === true;
+    hasCrowd.value = meta.capabilities?.crowd_review === true;
     if (Array.isArray(meta.tags) && meta.tags.length > 0) {
       serverTags.value = meta.tags;
     }
@@ -886,11 +889,10 @@ onBeforeUnmount(() => {
     <!-- Stats Bar -->
     <AdminStatsBar v-if="activeMode !== 'audit'" :stats="stats" />
 
-    <AdminAuditPanel
-      v-if="activeMode === 'audit'"
-      :team="isSuperAdmin || isAuditor"
-      @unauthorized="handleUnauthorized"
-    />
+    <template v-if="activeMode === 'audit'">
+      <CrowdModeration v-if="isSuperAdmin && hasCrowd" />
+      <AdminAuditPanel :team="isSuperAdmin || isAuditor" @unauthorized="handleUnauthorized" />
+    </template>
 
     <!-- Mode: Kill Switch (super_admin only) -->
     <AdminKillSwitchPanel
@@ -960,6 +962,25 @@ onBeforeUnmount(() => {
                 <span>{{ currentItem.source_type || currentItem.attribution?.origin_label || 'web' }}</span>
                 <span>· {{ formatRelativeTime(currentItem.created_at) }}</span>
                 <span class="mono hide-xs">· {{ currentItem.id }}</span>
+              </div>
+            </div>
+
+            <div v-if="currentItem.crowd_appeal" class="alert alert-warning">
+              <strong>众审申诉 · 等待人工复核</strong>
+            </div>
+            <div
+              v-else-if="currentItem.status !== 'pending_recheck' && currentItem.crowd && currentItem.crowd.state !== 'resolved'"
+              class="alert"
+              :class="currentItem.crowd.state === 'arbitration' ? 'alert-warning' : 'card'"
+            >
+              <div>
+                <strong>{{ currentItem.crowd.state === 'arbitration' ? '众审转交仲裁' : '社区众审进行中' }}</strong>
+                <div>
+                  通过 {{ currentItem.crowd.approve }} · 拒绝 {{ currentItem.crowd.reject }} ·
+                  风险 {{ currentItem.crowd.risk }}
+                </div>
+                <div v-if="currentItem.crowd.risk">请先核查隐私与违规风险，再决定是否发布。</div>
+                <div v-else-if="currentItem.crowd.state === 'voting'">在此处理将直接结束本轮众审。</div>
               </div>
             </div>
 

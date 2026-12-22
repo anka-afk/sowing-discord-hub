@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   AlertTriangle,
   ArrowDown,
@@ -23,6 +23,7 @@ import type {
   ContentBlock,
   HubMetaResponse,
   MediaUploadResponse,
+  SubmissionCreateResponse,
 } from '@/types/api';
 import { AVATAR_PALETTE } from '@/utils/chatRenderer';
 import { detectVideoPlatform, formatBytes, scanLocalPrivacyRisks } from '@/utils/format';
@@ -118,7 +119,9 @@ const uploadingChatRowUid = ref<string | null>(null);
 // Submission state
 const submitting = ref(false);
 const busy = computed(() => submitting.value || uploadingMedia.value || uploadingChatRowUid.value !== null);
-const submittedResult = ref<{ submission_id: string; status: string } | null>(null);
+const submittedResult = ref<SubmissionCreateResponse | null>(null);
+const allowCrowd = ref(false);
+const showCrowd = computed(() => activeTab.value === 'text' && meta.value?.capabilities.crowd_review === true);
 
 const createdObjectUrls: string[] = [];
 
@@ -158,6 +161,7 @@ const previewChatMessages = computed<ChatMessageNode[]>(() =>
 const privacyWarnings = computed(() => {
   const texts: string[] = [
     title.value,
+    ...selectedTags.value,
     submitterName.value,
     captionText.value,
     videoTitle.value,
@@ -171,6 +175,9 @@ const privacyWarnings = computed(() => {
   }
   return scanLocalPrivacyRisks(texts.join('\n'));
 });
+
+const canOptIn = computed(() => showCrowd.value && !submitterName.value.trim() && !privacyWarnings.value.length);
+watch(canOptIn, enabled => { if (!enabled) allowCrowd.value = false; });
 
 function toggleTag(tag: string) {
   const idx = selectedTags.value.indexOf(tag);
@@ -527,22 +534,24 @@ async function submitForm() {
   if (busy.value || !turnstileRef.value) return;
   const blocks = buildSubmissionBlocks();
   if (!blocks) return;
+  // Bind consent to the exact draft at the time of the click, before Turnstile can pause.
+  const draft = {
+    title: title.value.trim() || undefined,
+    tags: [...selectedTags.value],
+    blocks,
+    crowd_review: (canOptIn.value && allowCrowd.value) || undefined,
+    attribution: submitterName.value.trim()
+      ? { submitter_name: submitterName.value.trim(), origin_label: 'Web 投稿' }
+      : undefined,
+  };
 
   submitting.value = true;
   try {
     const token = await turnstileRef.value.takeToken();
-    const res = await api.createSubmission({
-      title: title.value.trim() || undefined,
-      tags: selectedTags.value,
-      blocks,
-      turnstile_token: token,
-      attribution: submitterName.value.trim()
-        ? { submitter_name: submitterName.value.trim(), origin_label: 'Web 投稿' }
-        : undefined,
-    });
+    const res = await api.createSubmission({ ...draft, turnstile_token: token });
     submittedResult.value = res;
     removeClip();
-    toast.success('投稿成功！已进入人工审核队列');
+    toast.success(res.crowd_review ? '投稿已进入社区众审' : '投稿已交给管理员审核');
   } catch (err) {
     toast.error('投稿失败', err instanceof Error ? err.message : undefined);
     turnstileRef.value?.reset();
@@ -553,6 +562,7 @@ async function submitForm() {
 
 function resetAll() {
   submittedResult.value = null;
+  allowCrowd.value = false;
   title.value = '';
   submitterName.value = '';
   selectedTags.value = [];
@@ -621,9 +631,16 @@ onBeforeUnmount(() => {
         单号 <span class="mono">{{ submittedResult.submission_id }}</span> · 状态
         <span class="badge badge-accent">{{ submittedResult.status }}</span>
       </p>
-      <p class="muted">管理员通过后将自动发布到史库广场并推送给全网订阅 Bot。</p>
+      <p class="muted">
+        {{ submittedResult.crowd_review ? '社区成员将独立审核，遇到分歧或风险由管理员处理。' : '管理员将审核这条投稿。' }}
+        审核通过后将发布到史库广场，供订阅 Bot 获取。
+      </p>
+      <p v-if="submittedResult.crowd_review" class="muted">
+        请保留本浏览器的站点 Cookie，以便查询进度。若众审自动拒稿，可在七天内申请一次人工复核。
+      </p>
       <div class="success-actions">
         <button type="button" class="btn btn-primary" @click="resetAll">再投一条</button>
+        <RouterLink v-if="submittedResult.crowd_review" to="/crowd#appeals" class="btn">查看投稿与申诉</RouterLink>
         <RouterLink to="/" class="btn">回到广场</RouterLink>
       </div>
     </section>
@@ -1081,6 +1098,15 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <label v-if="showCrowd" class="crowd-consent">
+          <input v-model="allowCrowd" type="checkbox" :disabled="!canOptIn || busy" />
+          <span>
+            <strong>允许社区众审（可选）</strong>
+            <span v-if="!canOptIn">已填写署名或检测到隐私风险，仅交给管理员审核。</span>
+            <span v-else>勾选后，随机分配到这条投稿的社区成员可以在发布前看到标题、正文和标签。请先移除个人信息。未勾选或存在风险的稿件仅交给管理员审核。</span>
+          </span>
+        </label>
+
         <!-- Turnstile & Submit -->
         <div class="submit-footer">
           <TurnstileWidget ref="turnstileRef" />
@@ -1507,6 +1533,19 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 
+.crowd-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.crowd-consent input { accent-color: var(--accent); width: 17px; height: 17px; flex: none; }
+.crowd-consent strong { display: block; font-size: 14px; color: var(--text); }
+
 .submit-footer {
   display: flex;
   align-items: center;
@@ -1538,6 +1577,8 @@ onBeforeUnmount(() => {
 .success-actions {
   margin-top: 10px;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
 }
 

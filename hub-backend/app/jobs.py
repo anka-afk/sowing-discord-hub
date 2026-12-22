@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from app.config import Settings
+from app.crowd import finish_review
 from app.db import Database, utc_now_iso
 from app.storage import StorageBackend, create_storage
 
@@ -49,7 +50,7 @@ def run_media_cleanup(
         # 1. Mark stale pending items (> 14 + 7 days) as rejected
         stale_rows = conn.execute(
             """
-            SELECT id FROM items
+            SELECT id, review_epoch FROM items
             WHERE status = 'pending' AND created_at <= ?
             """,
             (stale_pending_cutoff,),
@@ -63,6 +64,8 @@ def run_media_cleanup(
                 """,
                 (now_iso, sr["id"]),
             )
+            # No substantive decision was made. Release tickets without scoring voters.
+            finish_review(conn, sr["id"], sr["review_epoch"], "takedown")
             expired_stale_items += 1
 
         # 2. Delete media blobs for rejected items past retention (and stale-expired items)

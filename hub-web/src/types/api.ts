@@ -162,6 +162,8 @@ export interface HubMetaResponse {
   schema_version: string;
   capabilities: {
     leaderboard?: boolean;
+    crowd_review?: boolean;
+    crowd_auto_resolve?: boolean;
     audit_logs?: boolean;
     video_file: boolean;
     feedback: boolean;
@@ -194,6 +196,7 @@ export interface MediaUploadResponse {
 }
 
 export interface SubmissionCreateRequest {
+  crowd_review?: boolean;
   title?: string;
   tags?: string[];
   blocks: ContentBlock[];
@@ -204,7 +207,31 @@ export interface SubmissionCreateRequest {
 export interface SubmissionCreateResponse {
   submission_id: string;
   status: string;
+  crowd_review?: boolean;
 }
+
+export interface CrowdLeader {
+  alias: string;
+  points: number;
+  votes: number;
+}
+
+export interface CrowdProfile extends CrowdLeader {
+  banned?: boolean;
+  weight: number;
+  accuracy: number | null;
+  leaders: CrowdLeader[];
+}
+
+export interface CrowdTask {
+  ticket: string;
+  expires_at: string;
+  title: string;
+  text: string;
+  tags: string[];
+}
+
+export type CrowdDecision = 'approve' | 'reject' | 'risk' | 'skip';
 
 export interface AdminUser {
   id: string;
@@ -249,6 +276,13 @@ export interface PrivacyWarning {
 }
 
 export interface AdminQueueItem extends MemeItem {
+  crowd_appeal?: boolean;
+  crowd?: {
+    state: 'voting' | 'arbitration' | 'resolved';
+    approve: number;
+    reject: number;
+    risk: number;
+  } | null;
   review_epoch?: number;
   source_type?: string;
   content_type?: string;
@@ -292,7 +326,24 @@ export interface AdminTakedownResponse {
   tombstone_seq: number;
 }
 
-export type AuditAction = 'review_approve' | 'review_reject' | 'takedown';
+export type AuditAction = 'review_approve' | 'review_reject' | 'takedown' | 'crowd_appeal' | 'crowd_ban' | 'crowd_unban';
+
+export interface CrowdSubmission {
+  id: string;
+  title: string;
+  status: 'pending' | 'pending_recheck' | 'approved' | 'rejected' | 'takedown';
+  created_at: string;
+  can_appeal: boolean;
+}
+
+export interface CrowdMember {
+  alias: string;
+  votes: number;
+  matched: number;
+  missed: number;
+  banned: boolean;
+  decision: 'approve' | 'reject' | 'risk' | null;
+}
 
 export interface AdminAuditEntry {
   id: string;

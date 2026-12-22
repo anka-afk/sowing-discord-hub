@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 
 # --- Meta ---
 class MetaCapabilities(BaseModel):
+    crowd_review: bool = False
+    crowd_auto_resolve: bool = False
     leaderboard: bool = True
     audit_logs: bool = True
     video_file: bool = False
@@ -81,6 +83,7 @@ class MediaUploadResponse(BaseModel):
 
 
 class SubmissionCreateRequest(BaseModel):
+    crowd_review: bool = Field(default=False, strict=True)
     title: str = Field(default="", max_length=200)
     tags: list[str] = Field(default_factory=list, max_length=12)
     blocks: list[dict[str, Any]] = Field(..., min_length=1, max_length=30)
@@ -90,6 +93,7 @@ class SubmissionCreateRequest(BaseModel):
 
 class SubmissionCreateResponse(BaseModel):
     submission_id: str
+    crowd_review: bool = False
     status: Literal["pending"] = "pending"
 
 

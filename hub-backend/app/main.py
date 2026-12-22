@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import Settings
 from app.db import Database
 from app.ratelimit import SlidingWindowRateLimiter
-from app.routers import admin, feed, feedback, instances, internal, meta, playback, submissions
+from app.routers import admin, crowd, crowd_management, feed, feedback, instances, internal, meta, playback, submissions
 from app.security import CollectorReplayCache, hash_password
 from app.storage import create_storage
 from app.video import MAX_VIDEO_BYTES
@@ -179,6 +179,29 @@ class CollectorRawBodyMiddleware:
         await self.app(scope, replay_receive, send)
 
 
+class HubCorsMiddleware:
+    """Only named web origins may use the anonymous review cookie across origins."""
+
+    def __init__(self, app, settings: Settings):
+        options = dict(allow_methods=["*"], allow_headers=["*"], expose_headers=["ETag"])
+        self.public = CORSMiddleware(
+            app, allow_origins=settings.cors_origin_list,
+            allow_credentials="*" not in settings.cors_origin_list, **options,
+        )
+        self.origins = settings.crowd_origins
+        self.private = CORSMiddleware(
+            app, allow_origins=sorted(self.origins), allow_credentials=True, **options,
+        )
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        private = path.startswith("/api/v1/crowd/")
+        if path == "/api/v1/submissions":
+            origin = dict(scope.get("headers", ())).get(b"origin", b"").decode("latin1")
+            private = origin in self.origins
+        await (self.private if private else self.public)(scope, receive, send)
+
+
 class SecurityHeadersMiddleware:
     """Add baseline defensive HTTP security headers to all responses."""
 
@@ -205,6 +228,8 @@ class SecurityHeadersMiddleware:
                 ]
                 if self.is_production:
                     defaults.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
+                if path.startswith(("/api/v1/crowd/", "/api/v1/admin/crowd/")) or path == "/api/v1/submissions":
+                    defaults.append((b"cache-control", b"private, no-store"))
                 if is_media:
                     defaults.append((b"content-security-policy", b"default-src 'none'; sandbox"))
                     defaults.append((b"content-disposition", b"inline"))
@@ -247,17 +272,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Starlette add_middleware is LIFO: last registered is outermost.
     # Runtime stack: SecurityHeadersMiddleware -> CORSMiddleware -> CollectorRawBodyMiddleware -> Router
     application.add_middleware(CollectorRawBodyMiddleware, settings=cfg)
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=cfg.cors_origin_list,
-        allow_credentials=cfg.cors_origin_list != ["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["ETag"],
-    )
+    application.add_middleware(HubCorsMiddleware, settings=cfg)
     application.add_middleware(SecurityHeadersMiddleware, is_production=cfg.is_production)
 
     application.include_router(meta.router)
+    application.include_router(crowd.router)
+    application.include_router(crowd_management.router)
     application.include_router(playback.router)
     application.include_router(instances.router)
     application.include_router(feed.router)

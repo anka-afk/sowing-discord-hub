@@ -129,6 +129,8 @@ class Settings(BaseSettings):
     # Capabilities
     capability_video_file: bool = False
     capability_feedback: bool = True
+    capability_crowd_review: bool = True
+    crowd_auto_resolve: bool = True
 
     # Tags & whitelist
     default_tags: list[str] = Field(default_factory=lambda: list(DEFAULT_TAGS))
@@ -142,6 +144,13 @@ class Settings(BaseSettings):
         if raw == "*":
             return ["*"]
         return [o.strip() for o in raw.split(",") if o.strip()]
+
+    @property
+    def crowd_origins(self) -> set[str]:
+        allowed = {self.web_base_url, self.api_base_url, *self.cors_origin_list}
+        if not self.is_production:
+            allowed.update(("http://localhost:5173", "http://127.0.0.1:5173"))
+        return {o.rstrip("/") for o in allowed if o.startswith(("https://", "http://"))}
 
     @property
     def is_production(self) -> bool:

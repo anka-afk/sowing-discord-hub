@@ -2,15 +2,18 @@
 import { onMounted, ref } from 'vue';
 import { api } from '@/api/client';
 import { useRoute } from 'vue-router';
-import { Compass, Flame, Moon, PlusCircle, ShieldCheck, Sun, Trophy } from 'lucide-vue-next';
+import { Compass, Flame, Moon, PlusCircle, ShieldCheck, Sun, Trophy, Vote } from 'lucide-vue-next';
 import { useTheme } from '@/composables/useTheme';
 import { useAuth } from '@/composables/useAuth';
 
 const route = useRoute();
 const hasLeaderboard = ref(false);
+const hasCrowd = ref(false);
 onMounted(async () => {
   try {
-    hasLeaderboard.value = (await api.getMeta()).capabilities?.leaderboard === true;
+    const { capabilities } = await api.getMeta();
+    hasLeaderboard.value = capabilities?.leaderboard === true;
+    hasCrowd.value = capabilities?.crowd_review === true;
   } catch {
     // Keep navigation usable during an API upgrade or outage.
   }
@@ -44,6 +47,10 @@ const { isAuthenticated, user } = useAuth();
         <RouterLink to="/submit" class="nav-link" :class="{ active: route.path === '/submit' }">
           <PlusCircle :size="15" />
           真人投稿
+        </RouterLink>
+        <RouterLink v-if="hasCrowd" to="/crowd" class="nav-link" :class="{ active: route.path === '/crowd' }">
+          <Vote :size="15" />
+          社区众审
         </RouterLink>
         <RouterLink to="/admin" class="nav-link" :class="{ active: route.path.startsWith('/admin') }">
           <ShieldCheck :size="15" />
@@ -80,6 +87,10 @@ const { isAuthenticated, user } = useAuth();
     <RouterLink to="/submit" class="tabbar-item" :class="{ active: route.path === '/submit' }">
       <PlusCircle :size="20" />
       <span>真人投稿</span>
+    </RouterLink>
+    <RouterLink v-if="hasCrowd" to="/crowd" class="tabbar-item" :class="{ active: route.path === '/crowd' }">
+      <Vote :size="20" />
+      <span>社区众审</span>
     </RouterLink>
     <RouterLink
       to="/admin"
@@ -209,7 +220,7 @@ const { isAuthenticated, user } = useAuth();
   display: none;
 }
 
-@media (max-width: 780px) {
+@media (max-width: 900px) {
   .brand-sub {
     display: none;
   }
@@ -218,6 +229,12 @@ const { isAuthenticated, user } = useAuth();
     padding-inline: 8px;
     white-space: nowrap;
   }
+}
+
+@media (min-width: 641px) and (max-width: 780px) {
+  .brand-text { display: none; }
+  .header-inner { gap: 6px; }
+  .nav-link { gap: 4px; padding-inline: 6px; }
 }
 
 @media (max-width: 640px) {

@@ -16,6 +16,12 @@ const router = createRouter({
       meta: { title: '史王排行榜 · Sowing Discord Hub' },
     },
     {
+      path: '/crowd',
+      name: 'crowd',
+      component: () => import('@/views/CrowdView.vue'),
+      meta: { title: '社区众审 · Sowing Discord Hub' },
+    },
+    {
       path: '/m/:id',
       name: 'detail',
       component: () => import('@/views/ItemDetailView.vue'),

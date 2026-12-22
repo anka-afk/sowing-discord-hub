@@ -10,11 +10,15 @@ const labels: Record<AuditAction, string> = {
   review_approve: '通过',
   review_reject: '拒绝',
   takedown: '下架',
+  crowd_appeal: '众审申诉',
+  crowd_ban: '暂停投票',
+  crowd_unban: '恢复投票',
 };
 const reasons = new Map([
   ['duplicate', '重复'],
   ['policy_violation', '违反规则或涉及隐私'],
   ['low_quality', '质量低'],
+  ['crowd_reject', '社区众审一致拒绝'],
 ]);
 const limit = 20;
 const offset = ref(0);
@@ -28,6 +32,9 @@ let filters: Parameters<typeof api.getAuditLogs>[0] = {};
 let active = true;
 
 function summary(entry: AdminAuditEntry): string {
+  if (entry.action === 'crowd_appeal') return '投稿人申请人工复核';
+  if (entry.action === 'crowd_ban') return '暂停该匿名身份的投票资格';
+  if (entry.action === 'crowd_unban') return '恢复该匿名身份的投票资格';
   const detail = entry.detail;
   if (entry.action === 'review_approve') {
     return [`发布 #${detail.seq}`, `分级 ${detail.nsfw_level}`, ...(detail.tags ?? []).map(tag => '#' + tag)].join(' · ');
@@ -90,6 +97,9 @@ onBeforeUnmount(() => { active = false; });
           <option value="review_approve">通过</option>
           <option value="review_reject">拒绝</option>
           <option v-if="team" value="takedown">下架</option>
+          <option v-if="team" value="crowd_appeal">众审申诉</option>
+          <option v-if="team" value="crowd_ban">暂停投票</option>
+          <option v-if="team" value="crowd_unban">恢复投票</option>
         </select>
       </label>
       <label v-if="team">操作员
@@ -113,7 +123,7 @@ onBeforeUnmount(() => { active = false; });
           'badge-warning': entry.action === 'review_reject',
           'badge-danger': entry.action === 'takedown',
         }">{{ labels[entry.action] || entry.action }}</span>
-        <strong>{{ entry.admin_username || '已注销' }}</strong>
+        <strong>{{ entry.admin_id === 'system:crowd' ? '社区众审' : entry.admin_id === 'system:author' ? '投稿人' : entry.admin_username || '已注销' }}</strong>
         <div>
           <code>{{ entry.target_id }}</code>
           <div class="summary">{{ summary(entry) }}</div>

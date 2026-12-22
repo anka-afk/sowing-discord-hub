@@ -7,6 +7,8 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 
 from app.config import Settings
+from app.crowd import finish_review, quorum, review_summary, revise_review
+from app.crowd_policy import eligible
 from app.routers.playback import video_response
 from app.db import Database, utc_now_iso
 from app.ratelimit import enforce_rate_limit, get_client_ip
@@ -245,6 +247,7 @@ def get_admin_media(
 
 @router.get("/queue")
 def get_admin_queue(
+    response: Response,
     status_filter: str = Query(default="pending", alias="status"),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -252,6 +255,7 @@ def get_admin_queue(
     settings: Settings = Depends(get_settings),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
     allowed_statuses = {"pending", "pending_recheck", "approved", "rejected", "takedown"}
     if status_filter.strip().lower() == "all":
         statuses = list(allowed_statuses)
@@ -267,7 +271,10 @@ def get_admin_queue(
     placeholders = ",".join("?" for _ in statuses)
     is_pending_only = set(statuses).issubset({"pending", "pending_recheck"})
     order_sql = (
-        "COALESCE(sr.trust_level, 0) DESC, i.created_at ASC"
+        "EXISTS (SELECT 1 FROM crowd_cases c WHERE c.item_id = i.id "
+        "AND c.review_epoch = i.review_epoch AND c.state = 'arbitration') DESC, "
+        "(i.status = 'pending_recheck') DESC, "
+        "COALESCE(sr.trust_level, 0) DESC, i.created_at ASC, i.id ASC"
         if is_pending_only
         else "i.created_at DESC"
     )
@@ -281,7 +288,9 @@ def get_admin_queue(
 
         rows = conn.execute(
             f"""
-            SELECT i.*
+            SELECT i.*, (i.status = 'pending_recheck' AND i.published_at IS NULL
+                AND EXISTS (SELECT 1 FROM crowd_cases c WHERE c.item_id = i.id
+                            AND c.review_epoch = 0 AND c.outcome = 'reject')) AS crowd_appeal
             FROM items i
             LEFT JOIN submitter_reputation sr ON sr.submitter_hash = i.submitter_hash
             WHERE i.status IN ({placeholders})
@@ -295,6 +304,11 @@ def get_admin_queue(
         for row in rows:
             item_dict = serialize_meme_item(row, settings, for_admin=True)
             item_dict["review_epoch"] = row["review_epoch"]
+            item_dict["crowd_appeal"] = bool(row["crowd_appeal"])
+            # Successful publication increments review_epoch. A recheck must never
+            # inherit the votes that led to the original publication.
+            epoch = row["review_epoch"] - int(row["status"] == "approved")
+            item_dict["crowd"] = review_summary(conn, row["id"], epoch)
             texts = extract_plain_texts(
                 row["title"],
                 item_dict["blocks"],
@@ -450,6 +464,185 @@ def _reviewable_item(
     return row
 
 
+def _settle_votes(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    decision: Literal["approve", "reject", "takedown"],
+) -> None:
+    # Appeals and post-publication rechecks are staff-only. Correct the original
+    # ballot scores in place rather than granting another round of points.
+    if row["status"] == "pending" and row["review_epoch"] == 0:
+        finish_review(conn, row["id"], 0, decision)
+    elif row["status"] == "pending_recheck" or decision == "takedown":
+        revise_review(conn, row["id"], 0, decision)
+
+
+def _commit_rejection(
+    conn: sqlite3.Connection, row: sqlite3.Row, reviewer_id: str, reason: str,
+) -> AdminReviewResponse:
+    item_id = row["id"]
+    submitter_hash = row["submitter_hash"]
+    now = utc_now_iso()
+    conn.execute(
+        """
+        UPDATE items
+        SET status = 'rejected', reviewer_id = ?, reject_reason = ?, reviewed_at = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (reviewer_id, reason, now, now, item_id),
+    )
+    if submitter_hash:
+        conn.execute(
+            """
+            INSERT INTO submitter_reputation (submitter_hash, trust_level, approved_cnt, rejected_cnt)
+            VALUES (?, 0, 0, 1)
+            ON CONFLICT(submitter_hash) DO UPDATE SET rejected_cnt = rejected_cnt + 1
+            """,
+            (submitter_hash,),
+        )
+    _write_audit_log(
+        conn,
+        reviewer_id,
+        "review_reject",
+        "item",
+        item_id,
+        {"reason": reason},
+    )
+    _settle_votes(conn, row, "reject")
+    return AdminReviewResponse(
+        item_id=item_id,
+        status="rejected",
+        seq=None,
+        summary=row["summary"],
+        published_at=None,
+    )
+
+
+def _commit_approval(
+    conn: sqlite3.Connection,
+    db: Database,
+    row: sqlite3.Row,
+    reviewer_id: str,
+    *,
+    title: str,
+    summary: str,
+    payload: dict[str, Any],
+    tags: list[str],
+    nsfw_level: int,
+) -> AdminReviewResponse:
+    item_id = row["id"]
+    submitter_hash = row["submitter_hash"]
+    is_first_approval = row["published_at"] is None
+    now = utc_now_iso()
+    new_seq = db.next_global_seq(conn)
+    published_at = row["published_at"] or now
+
+    conn.execute(
+        """
+        UPDATE items
+        SET status = 'approved',
+            seq = ?,
+            title = ?,
+            summary = ?,
+            payload_json = ?,
+            tags_json = ?,
+            nsfw_level = ?,
+            reviewer_id = ?,
+            reject_reason = NULL,
+            reviewed_at = ?,
+            review_epoch = review_epoch + 1,
+            published_at = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            new_seq,
+            title,
+            summary,
+            json.dumps(payload, ensure_ascii=False),
+            json.dumps(tags, ensure_ascii=False),
+            nsfw_level,
+            reviewer_id,
+            now,
+            published_at,
+            now,
+            item_id,
+        ),
+    )
+
+    if submitter_hash and is_first_approval:
+        conn.execute(
+            """
+            INSERT INTO submitter_reputation (submitter_hash, trust_level, approved_cnt, rejected_cnt)
+            VALUES (?, 0, 1, 0)
+            ON CONFLICT(submitter_hash) DO UPDATE SET approved_cnt = approved_cnt + 1
+            """,
+            (submitter_hash,),
+        )
+        rep = conn.execute(
+            "SELECT approved_cnt, rejected_cnt, trust_level FROM submitter_reputation WHERE submitter_hash = ?",
+            (submitter_hash,),
+        ).fetchone()
+        if rep:
+            app_c = int(rep["approved_cnt"])
+            rej_c = int(rep["rejected_cnt"])
+            if app_c >= 5 and app_c / max(1, app_c + rej_c) >= 0.8 and int(rep["trust_level"]) < 2:
+                conn.execute(
+                    "UPDATE submitter_reputation SET trust_level = 2 WHERE submitter_hash = ?",
+                    (submitter_hash,),
+                )
+
+    _write_audit_log(
+        conn,
+        reviewer_id,
+        "review_approve",
+        "item",
+        item_id,
+        {"seq": new_seq, "nsfw_level": nsfw_level, "tags": tags},
+    )
+    _settle_votes(conn, row, "approve")
+    return AdminReviewResponse(
+        item_id=item_id,
+        status="approved",
+        seq=new_seq,
+        summary=summary,
+        published_at=published_at,
+    )
+
+
+def resolve_crowd(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    decision: Literal["approve", "reject"],
+    settings: Settings,
+    db: Database,
+) -> AdminReviewResponse:
+    """Persist a quorum decision inside the final ballot's write transaction.
+
+    The voter never supplies edits, media references, or an administrator token.
+    Recheck the live row before sharing the administrator's persistence path.
+    """
+    row = _reviewable_item(conn, row["id"], row["review_epoch"])
+    if decision not in ("approve", "reject"):
+        raise ValueError("Unknown community review decision")
+    # quorum only counts ballots on an enrolled, still-voting case.
+    if (
+        not settings.capability_crowd_review or not settings.crowd_auto_resolve
+        or row["status"] != "pending" or row["review_epoch"] != 0
+        or not eligible(row, settings)
+        or quorum(conn, row["id"], row["review_epoch"]) != decision
+    ):
+        raise HTTPException(status_code=409, detail="Item no longer eligible for community review")
+    if decision == "reject":
+        return _commit_rejection(conn, row, "system:crowd", "crowd_reject")
+    payload = json.loads(row["payload_json"])
+    return _commit_approval(
+        conn, db, row, "system:crowd",
+        title=row["title"], summary=build_auto_summary(row["title"], payload["blocks"]),
+        payload=payload, tags=json.loads(row["tags_json"]), nsfw_level=int(row["nsfw_level"]),
+    )
+
+
 @router.post("/items/{item_id}/review", response_model=AdminReviewResponse)
 async def review_item(
     item_id: str,
@@ -459,7 +652,6 @@ async def review_item(
     db: Database = Depends(get_db),
     storage: StorageBackend = Depends(get_storage),
 ) -> AdminReviewResponse:
-    now = utc_now_iso()
     private_keys_to_delete: list[str] = []
     newly_copied_public_keys: list[str] = []
     superseded_keys_to_delete: list[str] = []
@@ -468,16 +660,7 @@ async def review_item(
     if body.action == "reject":
         with db.write() as conn:
             row = _reviewable_item(conn, item_id, body.expected_review_epoch)
-            submitter_hash = row["submitter_hash"]
             reason = (body.reject_reason or "rejected").strip()[:200]
-            conn.execute(
-                """
-                UPDATE items
-                SET status = 'rejected', reviewer_id = ?, reject_reason = ?, reviewed_at = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (admin.id, reason, now, now, item_id),
-            )
             # If rejecting a pending_recheck item, immediately remove & purge any previously public media
             if row["status"] == "pending_recheck":
                 pub_rows = conn.execute(
@@ -496,30 +679,7 @@ async def review_item(
                         "UPDATE media_assets SET is_deleted = 1 WHERE item_id = ? AND visibility = 'public'",
                         (item_id,),
                     )
-            if submitter_hash:
-                conn.execute(
-                    """
-                    INSERT INTO submitter_reputation (submitter_hash, trust_level, approved_cnt, rejected_cnt)
-                    VALUES (?, 0, 0, 1)
-                    ON CONFLICT(submitter_hash) DO UPDATE SET rejected_cnt = rejected_cnt + 1
-                    """,
-                    (submitter_hash,),
-                )
-            _write_audit_log(
-                conn,
-                admin.id,
-                "review_reject",
-                "item",
-                item_id,
-                {"reason": reason},
-            )
-            rejected_resp = AdminReviewResponse(
-                item_id=item_id,
-                status="rejected",
-                seq=None,
-                summary=row["summary"],
-                published_at=None,
-            )
+            rejected_resp = _commit_rejection(conn, row, admin.id, reason)
         for key in superseded_keys_to_delete:
             storage.delete(key)
         if superseded_urls_to_purge:
@@ -530,8 +690,6 @@ async def review_item(
     try:
         with db.write() as conn:
             row = _reviewable_item(conn, item_id, body.expected_review_epoch)
-            submitter_hash = row["submitter_hash"]
-            is_first_approval = row["published_at"] is None
             payload = json.loads(row["payload_json"])
             blocks: list[dict[str, Any]] = payload.get("blocks", [])
             title = body.title.strip()[:200] if body.title is not None else row["title"]
@@ -699,71 +857,9 @@ async def review_item(
                 summary = build_auto_summary(title, updated_blocks, max_len=120)
 
             payload["blocks"] = updated_blocks
-            new_seq = db.next_global_seq(conn)
-            published_at = row["published_at"] or now
-
-            conn.execute(
-                """
-                UPDATE items
-                SET status = 'approved',
-                    seq = ?,
-                    title = ?,
-                    summary = ?,
-                    payload_json = ?,
-                    tags_json = ?,
-                    nsfw_level = ?,
-                    reviewer_id = ?,
-                    reject_reason = NULL,
-                    reviewed_at = ?,
-                    review_epoch = review_epoch + 1,
-                    published_at = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    new_seq,
-                    title,
-                    summary,
-                    json.dumps(payload, ensure_ascii=False),
-                    json.dumps(tags, ensure_ascii=False),
-                    nsfw_level,
-                    admin.id,
-                    now,
-                    published_at,
-                    now,
-                    item_id,
-                ),
-            )
-
-            if submitter_hash and is_first_approval:
-                conn.execute(
-                    """
-                    INSERT INTO submitter_reputation (submitter_hash, trust_level, approved_cnt, rejected_cnt)
-                    VALUES (?, 0, 1, 0)
-                    ON CONFLICT(submitter_hash) DO UPDATE SET approved_cnt = approved_cnt + 1
-                    """,
-                    (submitter_hash,),
-                )
-                rep = conn.execute(
-                    "SELECT approved_cnt, rejected_cnt, trust_level FROM submitter_reputation WHERE submitter_hash = ?",
-                    (submitter_hash,),
-                ).fetchone()
-                if rep:
-                    app_c = int(rep["approved_cnt"])
-                    rej_c = int(rep["rejected_cnt"])
-                    if app_c >= 5 and app_c / max(1, app_c + rej_c) >= 0.8 and int(rep["trust_level"]) < 2:
-                        conn.execute(
-                            "UPDATE submitter_reputation SET trust_level = 2 WHERE submitter_hash = ?",
-                            (submitter_hash,),
-                        )
-
-            _write_audit_log(
-                conn,
-                admin.id,
-                "review_approve",
-                "item",
-                item_id,
-                {"seq": new_seq, "nsfw_level": nsfw_level, "tags": tags},
+            approved_resp = _commit_approval(
+                conn, db, row, admin.id, title=title, summary=summary,
+                payload=payload, tags=tags, nsfw_level=nsfw_level,
             )
     except Exception:
         # Roll back newly copied public objects if DB commit failed (private originals remain intact!)
@@ -779,13 +875,7 @@ async def review_item(
     if superseded_urls_to_purge:
         await storage.purge_urls(superseded_urls_to_purge)
 
-    return AdminReviewResponse(
-        item_id=item_id,
-        status="approved",
-        seq=new_seq,
-        summary=summary,
-        published_at=published_at,
-    )
+    return approved_resp
 
 
 @router.post("/items/{item_id}/takedown", response_model=AdminTakedownResponse)
@@ -801,7 +891,9 @@ async def takedown_item(
     urls_to_purge: list[str] = []
 
     with db.write() as conn:
-        row = conn.execute("SELECT id, status FROM items WHERE id = ?", (item_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, status, review_epoch FROM items WHERE id = ?", (item_id,)
+        ).fetchone()
         if row is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -841,6 +933,7 @@ async def takedown_item(
             (item_id,),
         )
 
+        _settle_votes(conn, row, "takedown")
         _write_audit_log(
             conn,
             admin.id,
@@ -916,7 +1009,9 @@ def _audit_page(
 @router.get("/audit-logs")
 def get_audit_logs(
     response: Response,
-    action: Literal["review_approve", "review_reject", "takedown"] | None = None,
+    action: Literal[
+        "review_approve", "review_reject", "takedown", "crowd_appeal", "crowd_ban", "crowd_unban",
+    ] | None = None,
     username: str | None = Query(default=None, min_length=1, max_length=64),
     target_id: str | None = Query(default=None, min_length=1, max_length=64),
     limit: int = Query(default=20, ge=1, le=100),

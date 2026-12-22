@@ -180,11 +180,14 @@ class Database:
         return conn
 
     def init_schema(self) -> None:
+        from app.crowd import SCHEMA as crowd_schema
+
         with self._write_lock:
             conn = self._connect()
             try:
                 conn.executescript(SCHEMA_SQL)
                 self._apply_migrations(conn)
+                conn.executescript(crowd_schema)
             finally:
                 conn.close()
 
