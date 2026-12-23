@@ -5,12 +5,15 @@ import {
 } from 'lucide-vue-next';
 import { api, ApiError } from '@/api/client';
 import CrowdAppeals from '@/components/CrowdAppeals.vue';
+import CrowdContent from '@/components/CrowdContent.vue';
 import type { CrowdDecision, CrowdProfile, CrowdTask } from '@/types/api';
 
 const enabled = ref<boolean>();
 const automatic = ref(false);
+const rich = ref(false);
 const profile = ref<CrowdProfile>();
 const task = ref<CrowdTask>();
+const mediaReady = ref(false);
 const busy = ref<'profile' | 'claim' | 'vote'>();
 const error = ref('');
 const notice = ref('');
@@ -68,6 +71,7 @@ async function refresh() {
     if (enabled.value !== true) {
       const { capabilities } = await api.getMeta();
       enabled.value = capabilities?.crowd_review === true;
+      rich.value = capabilities?.crowd_all_submissions === true;
       automatic.value = capabilities?.crowd_auto_resolve !== false;
     }
     // Complete the first cookie handshake before requesting a task.
@@ -98,9 +102,10 @@ async function claim() {
   error.value = '';
   notice.value = '';
   try {
-    const result = await api.getCrowdTask();
+    const result = await api.getCrowdTask(rich.value);
     if (!active) return;
     if (result.task) {
+      mediaReady.value = !result.task.parts?.some(part => 'slot' in part);
       task.value = result.task;
       timer = window.setInterval(updateClock, 1000);
       updateClock();
@@ -117,6 +122,7 @@ async function claim() {
 
 async function vote(decision: CrowdDecision) {
   if (!task.value || busy.value) return;
+  if (!mediaReady.value && (decision === 'approve' || decision === 'reject')) return;
   busy.value = 'vote';
   error.value = '';
   try {
@@ -153,7 +159,7 @@ onBeforeUnmount(() => {
   <div class="container crowd">
     <header>
       <h1><Vote :size="28" aria-hidden="true" />社区众审</h1>
-      <p>无需注册，任何人都能参与。每次随机领取一条匿名文字稿，独立判断是否适合公开。</p>
+      <p>无需注册，任何人都能参与。每次随机领取一份投稿，独立判断是否适合公开。</p>
     </header>
     <div class="layout">
       <div class="workspace">
@@ -171,17 +177,19 @@ onBeforeUnmount(() => {
           <template v-if="task">
             <article dir="auto">
               <h3 v-if="task.title">{{ task.title }}</h3>
-              <p class="body">{{ task.text }}</p>
+              <CrowdContent v-if="task.parts" :key="task.ticket" :task="task" @ready="mediaReady = $event" />
+              <p v-else class="body">{{ task.text }}</p>
+              <p v-if="task.staff_final" class="note">这篇稿件需要管理员终审，你的投票会提供参考。</p>
               <div v-if="task.tags.length" class="tags">
                 <span v-for="(tag, index) in task.tags" :key="index" class="badge">#{{ tag }}</span>
               </div>
             </article>
             <p class="note">遇到个人信息或违规内容，请转交管理员。拿不准可以跳过，跳过不计票。</p>
             <div class="actions">
-              <button type="button" class="btn approve" :disabled="!!busy" @click="vote('approve')">
+              <button type="button" class="btn approve" :disabled="!!busy || !mediaReady" @click="vote('approve')">
                 <Check :size="18" aria-hidden="true" />通过
               </button>
-              <button type="button" class="btn reject" :disabled="!!busy" @click="vote('reject')">
+              <button type="button" class="btn reject" :disabled="!!busy || !mediaReady" @click="vote('reject')">
                 <X :size="18" aria-hidden="true" />拒绝
               </button>
               <button type="button" class="btn" :disabled="!!busy" @click="vote('risk')">
@@ -218,7 +226,7 @@ onBeforeUnmount(() => {
         <section v-if="enabled" class="card rules" aria-labelledby="rules-title">
           <h2 id="rules-title">如何判断一条投稿？</h2>
           <p>内容完整、有趣且适合全年龄读者，投通过票。重复、广告或无实质内容，投拒绝票。</p>
-          <p v-if="automatic">三票一致且总权重达到 3，系统会自动通过或拒绝。意见不一、权重不足或发现风险时，交由管理员决定。</p>
+          <p v-if="automatic">三票一致且总权重达到 3，普通文字和图片稿自动通过或拒绝。聊天记录、视频、分歧和风险稿件交管理员决定。</p>
           <p v-else>社区投票为管理员提供参考，所有稿件仍由管理员决定是否发布。</p>
         </section>
       </div>

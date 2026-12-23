@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import Settings
+from app.crowd import enroll_pending
 from app.db import Database
 from app.ratelimit import SlidingWindowRateLimiter
 from app.routers import admin, crowd, crowd_management, feed, feedback, instances, internal, meta, playback, submissions
@@ -247,6 +248,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cfg.validate_production_security()
     cfg.ensure_dirs()
     db = Database(cfg.database_path)
+    if cfg.capability_crowd_review and cfg.crowd_all_submissions:
+        with db.write() as conn:
+            enroll_pending(conn, cfg)
     storage = create_storage(cfg)
     db.seed_admin(cfg, hash_password)
 

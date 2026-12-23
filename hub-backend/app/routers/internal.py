@@ -5,6 +5,7 @@ import json
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 
 from app.config import Settings
+from app.crowd import enroll_pending
 from app.db import Database, utc_now_iso
 from app.deps import get_db, get_settings, get_storage
 from app.routers.submissions import process_and_store_submission_media
@@ -193,6 +194,8 @@ async def collector_ingest(
                 "UPDATE media_assets SET item_id = ? WHERE id = ? AND item_id IS NULL",
                 (submission_id, mid),
             )
+
+        enroll_pending(conn, settings, submission_id)
 
     return CollectorIngestResponse(
         submission_id=submission_id,

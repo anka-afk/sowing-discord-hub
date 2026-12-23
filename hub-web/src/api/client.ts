@@ -294,8 +294,17 @@ export class HubApiClient {
     return this.request('/api/v1/crowd/me', { crowd: true });
   }
 
-  getCrowdTask(): Promise<{ task: CrowdTask | null }> {
-    return this.request('/api/v1/crowd/next', { method: 'POST', crowd: true, body: {} });
+  getCrowdTask(rich = false): Promise<{ task: CrowdTask | null }> {
+    return this.request('/api/v1/crowd/next', { method: 'POST', crowd: true, body: rich ? { rich } : {} });
+  }
+
+  async crowdMedia(ticket: string, slot: number, signal: AbortSignal): Promise<Blob> {
+    const res = await this.fetchImpl(this.buildUrl('/api/v1/crowd/media'), {
+      method: 'POST', credentials: 'include', redirect: 'error', cache: 'no-store', signal,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket, slot }),
+    });
+    if (!res.ok) throw new ApiError('预览不可用', res.status);
+    return res.blob();
   }
 
   voteCrowd(ticket: string, decision: CrowdDecision): Promise<{ ok: true }> {

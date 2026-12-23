@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 # --- Meta ---
 class MetaCapabilities(BaseModel):
     crowd_review: bool = False
+    crowd_all_submissions: bool = False
     crowd_auto_resolve: bool = False
     leaderboard: bool = True
     audit_logs: bool = True

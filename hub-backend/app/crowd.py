@@ -12,7 +12,7 @@ from app.ratelimit import get_client_ip
 from app.security import generate_token, iso_after_seconds, salted_hmac, sha256_hex
 
 SCHEMA = """
--- 只有投稿者主动同意、且通过隐私初筛的新稿才在此登记。旧稿不回填。
+-- 每条投稿的每一轮只有一条众审记录。人工复核不重新派单。
 CREATE TABLE IF NOT EXISTS crowd_cases (
     item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
     review_epoch INTEGER NOT NULL,
@@ -55,6 +55,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_crowd_lease_member ON crowd_ballots(member
 CREATE UNIQUE INDEX IF NOT EXISTS idx_crowd_lease_network ON crowd_ballots(network_hash) WHERE decision IS NULL;
 CREATE INDEX IF NOT EXISTS idx_crowd_expires ON crowd_ballots(expires_at) WHERE decision IS NULL;
 CREATE INDEX IF NOT EXISTS idx_crowd_member_history ON crowd_ballots(member_hash, decision);
+CREATE TABLE IF NOT EXISTS crowd_previews (
+    ticket TEXT NOT NULL REFERENCES crowd_ballots(ticket) ON DELETE CASCADE,
+    slot INTEGER NOT NULL,
+    PRIMARY KEY(ticket, slot)
+);
 """
 
 
@@ -114,16 +119,44 @@ def network_hash(request: Request, settings: Settings) -> str:
     return salted_hmac(network, settings, "crowd-network")
 
 
+def enroll_pending(
+    conn: sqlite3.Connection, settings: Settings, item_id: str | None = None,
+    *, author: str = "", network: str = "",
+) -> bool:
+    """启动时补齐历史初审稿，或在新稿入库事务中登记。已有票和仲裁状态保持不变。"""
+    from app.crowd_policy import eligible
+
+    if not (settings.capability_crowd_review and settings.crowd_all_submissions):
+        return False
+    sql = """SELECT i.* FROM items i WHERE i.status='pending' AND i.review_epoch=0
+             AND i.published_at IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM crowd_cases c WHERE c.item_id=i.id AND c.review_epoch=i.review_epoch)"""
+    if item_id is not None:
+        sql += " AND i.id=?"
+    voting = False
+    for row in conn.execute(sql, (item_id,) if item_id is not None else ()):
+        voting = eligible(row, settings)
+        conn.execute(
+            """INSERT INTO crowd_cases(item_id,review_epoch,author_hash,network_hash,state,created_at)
+               VALUES (?,0,?,?,?,?)""",
+            (row["id"], author, network, "voting" if voting else "arbitration", row["created_at"]),
+        )
+    return voting
+
+
 def record_submission(
     conn: sqlite3.Connection, request: Request, response: Response, settings: Settings, item_id: str,
-) -> None:
+) -> bool:
     assert_origin(request, settings)
     author = ensure_member(request, response, settings)
+    if settings.crowd_all_submissions:
+        return enroll_pending(conn, settings, item_id, author=author, network=network_hash(request, settings))
     conn.execute(
         """INSERT INTO crowd_cases(item_id,review_epoch,author_hash,network_hash,created_at)
            SELECT id,review_epoch,?,?,created_at FROM items WHERE id=? AND status='pending'""",
         (author, network_hash(request, settings), item_id),
     )
+    return True
 
 
 def alias_for(member: str) -> str:

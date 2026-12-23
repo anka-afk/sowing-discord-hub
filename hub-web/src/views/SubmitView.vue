@@ -121,6 +121,7 @@ const submitting = ref(false);
 const busy = computed(() => submitting.value || uploadingMedia.value || uploadingChatRowUid.value !== null);
 const submittedResult = ref<SubmissionCreateResponse | null>(null);
 const allowCrowd = ref(false);
+const allCrowd = computed(() => meta.value?.capabilities.crowd_all_submissions === true);
 const showCrowd = computed(() => activeTab.value === 'text' && meta.value?.capabilities.crowd_review === true);
 
 const createdObjectUrls: string[] = [];
@@ -539,7 +540,7 @@ async function submitForm() {
     title: title.value.trim() || undefined,
     tags: [...selectedTags.value],
     blocks,
-    crowd_review: (canOptIn.value && allowCrowd.value) || undefined,
+    crowd_review: allCrowd.value || (canOptIn.value && allowCrowd.value) || undefined,
     attribution: submitterName.value.trim()
       ? { submitter_name: submitterName.value.trim(), origin_label: 'Web 投稿' }
       : undefined,
@@ -1098,7 +1099,13 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <label v-if="showCrowd" class="crowd-consent">
+        <div v-if="allCrowd" class="crowd-consent">
+          <span>
+            <strong>投稿将进入社区众审</strong>
+            随机领取稿件的社区成员可在发布前查看标题、正文、标签和附件。请先移除聊天内容和图片中的个人信息。发现风险会转交管理员。
+          </span>
+        </div>
+        <label v-else-if="showCrowd" class="crowd-consent">
           <input v-model="allowCrowd" type="checkbox" :disabled="!canOptIn || busy" />
           <span>
             <strong>允许社区众审（可选）</strong>

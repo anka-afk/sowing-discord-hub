@@ -163,6 +163,7 @@ export interface HubMetaResponse {
   capabilities: {
     leaderboard?: boolean;
     crowd_review?: boolean;
+    crowd_all_submissions?: boolean;
     crowd_auto_resolve?: boolean;
     audit_logs?: boolean;
     video_file: boolean;
@@ -224,6 +225,8 @@ export interface CrowdProfile extends CrowdLeader {
 }
 
 export interface CrowdTask {
+  parts?: Array<{kind: 'text' | 'speaker'; text: string} | {kind: 'image' | 'video'; slot: number}>;
+  staff_final?: boolean;
   ticket: string;
   expires_at: string;
   title: string;

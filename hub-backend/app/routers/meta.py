@@ -22,6 +22,7 @@ def get_meta(
         schema_version=settings.schema_version,
         capabilities=MetaCapabilities(
             crowd_review=settings.capability_crowd_review,
+            crowd_all_submissions=settings.capability_crowd_review and settings.crowd_all_submissions,
             crowd_auto_resolve=settings.capability_crowd_review and settings.crowd_auto_resolve,
             video_file=video_enabled(settings),
             feedback=settings.capability_feedback,

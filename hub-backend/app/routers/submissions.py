@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings
-from app.crowd import assert_origin, record_submission
+from app.crowd import assert_origin, enroll_pending, record_submission
 from app.crowd_policy import eligible
 from app.video import MAX_VIDEO_BYTES, process_video
 from app.db import Database, utc_now_iso
@@ -286,7 +286,8 @@ async def create_submission(
     identity_raw = f"ip:{client_ip}"
     is_admin_caller = False
     offer_crowd = bool(
-        body.crowd_review and settings.capability_crowd_review and not bearer and not user_token
+        settings.capability_crowd_review and not bearer and
+        (settings.crowd_all_submissions or (body.crowd_review and not user_token))
     )
     if offer_crowd:
         assert_origin(request, settings)
@@ -452,10 +453,11 @@ async def create_submission(
             )
 
         enrolled = False
-        if offer_crowd:
+        if settings.crowd_all_submissions and bearer:
+            enrolled = enroll_pending(conn, settings, submission_id)
+        elif offer_crowd:
             row = conn.execute("SELECT * FROM items WHERE id = ?", (submission_id,)).fetchone()
-            if eligible(row, settings):
-                record_submission(conn, request, response, settings, submission_id)
-                enrolled = True
+            if settings.crowd_all_submissions or eligible(row, settings):
+                enrolled = record_submission(conn, request, response, settings, submission_id)
 
     return SubmissionCreateResponse(submission_id=submission_id, crowd_review=enrolled)

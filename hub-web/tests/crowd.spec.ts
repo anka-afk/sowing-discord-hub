@@ -23,9 +23,9 @@ async function settle() {
   await nextTick();
   await nextTick();
 }
-async function mount(component: Component, enabled = true, automatic = true) {
+async function mount(component: Component, enabled = true, automatic = true, rich = false) {
   vi.spyOn(api, 'getMeta').mockResolvedValue({
-    capabilities: { crowd_review: enabled, crowd_auto_resolve: automatic },
+    capabilities: { crowd_review: enabled, crowd_auto_resolve: automatic, crowd_all_submissions: rich },
     hub_id: 'test',
   } as HubMetaResponse);
   app = createApp(component);
@@ -56,6 +56,52 @@ afterEach(() => {
 });
 
 describe('community review', () => {
+  it('shows the full-pool notice for all submissions and binds the author cookie', async () => {
+    const submit = vi.spyOn(api, 'createSubmission').mockResolvedValue({
+      submission_id: 'new', status: 'pending', crowd_review: true,
+    });
+    await mount(SubmitView, true, true, true);
+    expect(root.textContent).toContain('投稿将进入社区众审');
+    expect(root.querySelector('.crowd-consent input')).toBeNull();
+    button('纯文本').click();
+    await settle();
+    await edit('textarea', '一条匿名文字稿');
+    button('提交至审核队列').click();
+    await settle();
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ crowd_review: true }));
+  });
+
+  it('loads protected attachments before voting, then revokes the object URL', async () => {
+    vi.spyOn(api, 'getCrowdProfile').mockResolvedValue(profile);
+    const claim = vi.spyOn(api, 'getCrowdTask').mockResolvedValue({task: {
+      ...exampleTask(), parts: [{kind: 'speaker', text: '群友1'}, {kind: 'image', slot: 0}],
+      staff_final: true,
+    }});
+    const fetch = vi.spyOn(api, 'crowdMedia').mockResolvedValue(new Blob(['preview']));
+    vi.spyOn(api, 'voteCrowd').mockResolvedValue({ok: true});
+    const revoke = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:test';
+      static revokeObjectURL = revoke;
+    });
+    try {
+      await mount(CrowdView, true, true, true);
+      button('随机领取').click();
+      await settle();
+      expect(claim).toHaveBeenCalledWith(true);
+      expect(fetch).toHaveBeenCalledWith('test-ticket', 0, expect.any(AbortSignal));
+      expect(button('通过').disabled).toBe(true);
+      expect(root.textContent).toContain('群友1');
+      root.querySelector('article img')!.dispatchEvent(new Event('load'));
+      await settle();
+      expect(button('通过').disabled).toBe(false);
+      button('通过').click();
+      await settle();
+      expect(revoke).toHaveBeenCalledWith('blob:test');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('sends only the anonymous cookie, never a privileged JWT or a ticket in URLs', async () => {
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _options?: RequestInit) => new Response('{}'));
     const client = new HubApiClient({ baseUrl: 'https://api.example', fetchImpl, getToken: () => 'admin' });

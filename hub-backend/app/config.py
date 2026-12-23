@@ -130,6 +130,7 @@ class Settings(BaseSettings):
     capability_video_file: bool = False
     capability_feedback: bool = True
     capability_crowd_review: bool = True
+    crowd_all_submissions: bool = False
     crowd_auto_resolve: bool = True
 
     # Tags & whitelist

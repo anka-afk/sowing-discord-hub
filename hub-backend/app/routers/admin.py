@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 
 from app.config import Settings
 from app.crowd import finish_review, quorum, review_summary, revise_review
-from app.crowd_policy import eligible
+from app.crowd_policy import preview as crowd_preview
 from app.routers.playback import video_response
 from app.db import Database, utc_now_iso
 from app.ratelimit import enforce_rate_limit, get_client_ip
@@ -616,6 +616,9 @@ def resolve_crowd(
     decision: Literal["approve", "reject"],
     settings: Settings,
     db: Database,
+    storage: StorageBackend | None = None,
+    private_keys: list[str] | None = None,
+    public_keys: list[str] | None = None,
 ) -> AdminReviewResponse:
     """Persist a quorum decision inside the final ballot's write transaction.
 
@@ -626,16 +629,29 @@ def resolve_crowd(
     if decision not in ("approve", "reject"):
         raise ValueError("Unknown community review decision")
     # quorum only counts ballots on an enrolled, still-voting case.
+    preview = crowd_preview(row, settings)
     if (
         not settings.capability_crowd_review or not settings.crowd_auto_resolve
         or row["status"] != "pending" or row["review_epoch"] != 0
-        or not eligible(row, settings)
+        or preview is None or preview.get("staff_final")
         or quorum(conn, row["id"], row["review_epoch"]) != decision
     ):
         raise HTTPException(status_code=409, detail="Item no longer eligible for community review")
     if decision == "reject":
         return _commit_rejection(conn, row, "system:crowd", "crowd_reject")
     payload = json.loads(row["payload_json"])
+    # 对外仅发布已校验的正文和附件，不携带采集器消息 ID。
+    payload.pop("source_msg_id", None)
+    for block in payload["blocks"]:
+        if block["type"] == "text":
+            continue
+        if (block["type"] not in ("image", "gif") or storage is None
+                or private_keys is None or public_keys is None):
+            raise HTTPException(409, "Manual review required")
+        block.update(_promote_media_to_public(
+            conn, storage, block["media_id"], row["id"],
+            private_keys_to_delete=private_keys, newly_copied_public_keys=public_keys,
+        ))
     return _commit_approval(
         conn, db, row, "system:crowd",
         title=row["title"], summary=build_auto_summary(row["title"], payload["blocks"]),

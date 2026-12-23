@@ -26,7 +26,8 @@ copy .env.example .env
 | --- | --- |
 | `POST /submissions` | 可选布尔字段 `crowd_review` 默认 false。响应的同名字段表示实际是否进入众审池。 |
 | `GET /crowd/me` | 获取或建立匿名身份，返回积分、权重、命中率、暂停状态和匿名贡献榜。 |
-| `POST /crowd/next` | 发送 `{}`，返回一个十分钟内有效的随机任务或 `{"task":null}`。 |
+| `POST /crowd/next` | 全量模式发送 `{"rich":true}` 获取包括媒体的派单，旧客户端发送 `{}` 仅接收文本。派单十分钟有效。 |
+| `POST /crowd/media` | 仅接受当前派单的 `ticket` 和附件序号 `slot`，凭原 Cookie 与网络读取，禁止缓存。通过或拒绝前需加载全部附件。 |
 | `POST /crowd/vote` | 只接收 `ticket`、`decision`，后者为 `approve`、`reject`、`risk`、`skip` 之一。无效或过期的派单返回 409。 |
 | `GET /crowd/submissions` | 查询本浏览器的众审投稿及申诉资格，支持 offset。 |
 | `POST /crowd/submissions/{item_id}/appeal` | 申请人工复核，审核轮次递增，原轮次不能再投票。 |
