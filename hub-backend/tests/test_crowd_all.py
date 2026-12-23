@@ -119,6 +119,33 @@ def test_chat_is_anonymized_and_held_for_rendering(client, test_settings):
         assert db.execute("SELECT status FROM items").fetchone()[0] == "pending"
 
 
+def test_distributed_digits_in_chat_are_hidden(client, test_settings):
+    test_settings.crowd_all_submissions = True
+    messages = [{"sender_alias": "甲", "content": [{"type": "text", "text": t}]}
+                for t in ("今天得了１１１分", "昨天是222分")]
+    assert create(client, [{"type": "chat_record", "messages": messages}])["crowd_review"]
+    with participant(client, "192.0.2.7") as voter:
+        a = rich(voter)
+        assert a["masked"] and a["staff_final"]
+        assert [p["text"] for p in a["parts"] if p["kind"] == "text"] == ["今天得了＊＊＊分", "昨天是＊＊＊分"]
+
+
+def test_masked_media_votes_always_require_staff(client, test_settings):
+    test_settings.crowd_all_submissions = True
+    img = upload(client)
+    response = create(client, [{"type": "text", "text": "联系 test@example.org"}, img])
+    assert response["crowd_review"]
+    for n in range(3):
+        with participant(client, f"192.0.2.{n+1}") as voter:
+            a = rich(voter)
+            assert a["masked"] and a["staff_final"] and "example" not in str(a)
+            assert media(voter, a).status_code == 200
+            ballot(voter, a["ticket"])
+    with client.app.state.db.read() as db:
+        assert db.execute("SELECT state FROM crowd_cases").fetchone()[0] == "arbitration"
+        assert db.execute("SELECT status FROM items").fetchone()[0] == "pending"
+
+
 def test_all_sources_sensitive_text_and_collector(client, test_settings):
     test_settings.crowd_all_submissions = True
     assert not create(client, [{"type": "text", "text": "我的联系方式 test@example.com"}])["crowd_review"]

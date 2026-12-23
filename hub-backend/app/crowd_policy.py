@@ -12,7 +12,7 @@ from app.config import Settings
 from app.security import is_allowed_video_link
 
 
-# 不尝试剪掉疑似敏感内容后继续投票，避免审史员看到的内容与最终发布版本不一致。
+# 命中筛查的原稿必须人工复核，遮挡后的预览仅供投票参考。
 _CONTACT = re.compile(
     r"[@<>]|(?:https?|ftp):|www\.|[a-z0-9][.。](?:[a-z]{2,}|中国|公司|网络)"
     r"|(?:qq号?|微信|加群|群号|手机号|电话|住址|身份证|银行卡|真实姓名|收件人|家庭地址|密码|验证码)"
@@ -134,14 +134,36 @@ def build_preview(row: sqlite3.Row, settings: Settings) -> tuple[dict | None, li
             return None, []
         visit(payload["blocks"])
         title = row["title"]
-        if _needs_staff([title, *texts, *tags]):
-            return None, []
+        masked = _needs_staff([title, *texts, *tags])
+        if masked:
+            # 只保留与命中片段无关的内容。跨字段命中时，不尝试拼出敏感信息的边界。
+            manual = True
+            title, tags = "", []
+            draft = [p["text"] for p in parts if p["kind"] == "text"]
+            if _needs_staff(draft) and not any(_needs_staff([s]) for s in draft):
+                for p in parts:
+                    if p["kind"] == "text":
+                        text = re.sub(r"\d", "＊", unicodedata.normalize("NFKC", p["text"]))
+                        p["text"] = text if any(c.isalnum() for c in text) else "[已隐藏]"
+                if _needs_staff([p["text"] for p in parts if p["kind"] == "text" and p["text"] != "[已隐藏]"]):
+                    for p in parts:
+                        if p["kind"] == "text":
+                            p["text"] = "[已隐藏]"
+            else:
+                for p in parts:
+                    if p["kind"] == "text" and _needs_staff([p["text"]]):
+                        p["text"] = "[已隐藏]"
+            remaining = [p["text"] for p in parts if p["kind"] == "text" and p["text"] != "[已隐藏]"]
+            if _needs_staff(remaining) or (not remaining and not media):
+                return None, []
         # 署名不参加投票，疑似敏感署名需人工复核才能发布。
         attribution = payload.get("attribution") or {}
         manual |= _needs_staff([attribution.get("submitter_name", ""), attribution.get("origin_label", "")])
         result = {"title": title, "text": "\n\n".join(texts), "tags": tags}
         if media or manual:
             result.update(parts=parts, text="", staff_final=manual)
+        if masked:
+            result["masked"] = True
         return result, media
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         return None, []

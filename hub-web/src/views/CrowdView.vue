@@ -179,7 +179,8 @@ onBeforeUnmount(() => {
               <h3 v-if="task.title">{{ task.title }}</h3>
               <CrowdContent v-if="task.parts" :key="task.ticket" :task="task" @ready="mediaReady = $event" />
               <p v-else class="body">{{ task.text }}</p>
-              <p v-if="task.staff_final" class="note">这篇稿件需要管理员终审，你的投票会提供参考。</p>
+              <p v-if="task.masked" class="note">部分内容已隐藏。请仅评价可见部分，管理员将复核原稿。</p>
+              <p v-else-if="task.staff_final" class="note">这篇稿件需要管理员终审，你的投票会提供参考。</p>
               <div v-if="task.tags.length" class="tags">
                 <span v-for="(tag, index) in task.tags" :key="index" class="badge">#{{ tag }}</span>
               </div>

@@ -227,6 +227,7 @@ export interface CrowdProfile extends CrowdLeader {
 export interface CrowdTask {
   parts?: Array<{kind: 'text' | 'speaker'; text: string} | {kind: 'image' | 'video'; slot: number}>;
   staff_final?: boolean;
+  masked?: boolean;
   ticket: string;
   expires_at: string;
   title: string;
